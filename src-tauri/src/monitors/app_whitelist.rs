@@ -5,6 +5,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use anyhow::Result;
 use sysinfo::{ProcessRefreshKind, System, UpdateKind};
 
 use super::{Monitor, MonitorAction, MonitorResult};
@@ -24,22 +25,27 @@ pub struct AppWhitelistMonitor {
 }
 
 impl AppWhitelistMonitor {
-    /// Create a new app whitelist monitor with the given exclusion rules
+    /// Create a new app whitelist monitor with the given exclusion rules.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the underlying system information provider cannot
+    /// be initialized. Callers should skip registering this monitor in that case.
     #[must_use]
-    pub fn new(mut exclusions: Vec<AppExclusion>) -> Self {
+    pub fn new(mut exclusions: Vec<AppExclusion>) -> Result<Self> {
         // Create system instance for process monitoring
-        let system = System::new();
+        let system = System::new()?;
 
         // Rebuild indices for all exclusions (in case they were deserialized)
         for exclusion in &mut exclusions {
             exclusion.rebuild_index();
         }
 
-        Self {
+        Ok(Self {
             exclusions,
             system,
             is_paused: false,
-        }
+        })
     }
 
     /// Update the exclusion rules
@@ -153,7 +159,7 @@ mod tests {
     #[test]
     fn app_whitelist_monitor_creation() {
         let exclusions = vec![AppExclusion::pause(vec!["chrome.exe".to_owned()])];
-        let monitor = AppWhitelistMonitor::new(exclusions);
+        let monitor = AppWhitelistMonitor::new(exclusions).unwrap();
 
         assert_eq!(monitor.name(), "AppWhitelistMonitor");
         assert_eq!(monitor.interval(), INTERVAL_SECS);
@@ -163,13 +169,13 @@ mod tests {
 
     #[test]
     fn app_whitelist_monitor_empty_exclusions() {
-        let monitor = AppWhitelistMonitor::new(vec![]);
+        let monitor = AppWhitelistMonitor::new(vec![]).unwrap();
         assert_eq!(monitor.exclusions.len(), 0);
     }
 
     #[test]
     fn app_whitelist_monitor_update_exclusions() {
-        let mut monitor = AppWhitelistMonitor::new(vec![]);
+        let mut monitor = AppWhitelistMonitor::new(vec![]).unwrap();
         assert_eq!(monitor.exclusions.len(), 0);
 
         let new_exclusions = vec![
@@ -183,7 +189,7 @@ mod tests {
 
     #[test]
     fn check_processes_no_exclusions() {
-        let mut monitor = AppWhitelistMonitor::new(vec![]);
+        let mut monitor = AppWhitelistMonitor::new(vec![]).unwrap();
         assert!(!monitor.check_processes());
     }
 
@@ -192,13 +198,13 @@ mod tests {
         let mut exclusion = AppExclusion::pause(vec!["nonexistent.exe".to_owned()]);
         exclusion.active = false;
 
-        let mut monitor = AppWhitelistMonitor::new(vec![exclusion]);
+        let mut monitor = AppWhitelistMonitor::new(vec![exclusion]).unwrap();
         assert!(!monitor.check_processes());
     }
 
     #[tokio::test]
     async fn check_returns_none_for_empty_exclusions() {
-        let mut monitor = AppWhitelistMonitor::new(vec![]);
+        let mut monitor = AppWhitelistMonitor::new(vec![]).unwrap();
         let result = monitor.check().await;
         assert!(matches!(result, Ok(MonitorAction::None)));
     }

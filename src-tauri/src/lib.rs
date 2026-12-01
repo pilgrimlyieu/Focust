@@ -178,12 +178,18 @@ pub fn run() {
                         .iter()
                         .filter(|e| e.active)
                         .count();
-                    tracing::info!(
-                        "App whitelist monitoring enabled ({active_count} active rule(s))"
-                    );
-                    monitors.push(Box::new(monitors::AppWhitelistMonitor::new(
-                        app_config.app_exclusions.clone(),
-                    )));
+
+                    match monitors::AppWhitelistMonitor::new(app_config.app_exclusions.clone()) {
+                        Ok(monitor) => {
+                            tracing::info!(
+                                "App whitelist monitoring enabled ({active_count} active rule(s))"
+                            );
+                            monitors.push(Box::new(monitor));
+                        }
+                        Err(err) => {
+                            tracing::warn!("Failed to initialize app whitelist monitor: {err}");
+                        }
+                    }
                 }
 
                 if monitors.is_empty() {
