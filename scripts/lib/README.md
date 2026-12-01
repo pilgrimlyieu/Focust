@@ -98,6 +98,7 @@ The `anchor` utility handles text markers for content manipulation:
 | `exists`       | Query   | Check if anchor exists in content                  |
 
 **Anchor Types:**
+
 - **Insert**: Content added relative to anchor, anchor remains in place
 - **Replace**: Anchor is replaced by new content, anchor disappears
 - **Marker**: Defines content boundaries for extraction
