@@ -14,15 +14,15 @@
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.12.4",
-    "@tauri-apps/plugin-dialog": "^2.8.3",
-    "@tauri-apps/plugin-opener": "~2.7.2",
-    "@tauri-apps/plugin-updater": "~2.14.0",
-    "@vueuse/core": "^15.0.0",
+    "@tauri-apps/api": "^2.12.5",
+    "@tauri-apps/plugin-dialog": "^2.8.4",
+    "@tauri-apps/plugin-opener": "~2.7.3",
+    "@tauri-apps/plugin-updater": "~2.14.1",
+    "@vueuse/core": "^15.1.0",
     "biome": "^0.3.3",
     "pinia": "^4.1.0",
-    "vue": "^3.5.44",
-    "vue-i18n": "^11.4.16"
+    "vue": "^3.5.46",
+    "vue-i18n": "^11.4.23"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.3",
