@@ -87,6 +87,7 @@ Customize the release pipeline by composing stages. The release process is a fla
 Any stage returning `false` aborts the pipeline.
 
 **Example** — skip Tauri config and add a custom notification:
+
 ```typescript
 import { defaults } from "./lib/default-release-hooks";
 import type { ReleaseStage } from "./lib/release-hooks";
