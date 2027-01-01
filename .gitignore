@@ -18,6 +18,7 @@ artifacts/
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
+.lazy.lua
 .idea
 .DS_Store
 *.suo

@@ -31,7 +31,6 @@ impl AppWhitelistMonitor {
     ///
     /// Returns an error if the underlying system information provider cannot
     /// be initialized. Callers should skip registering this monitor in that case.
-    #[must_use]
     pub fn new(mut exclusions: Vec<AppExclusion>) -> Result<Self> {
         // Create system instance for process monitoring
         let system = System::new()?;
