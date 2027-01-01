@@ -8,30 +8,30 @@ edition = "2024"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [lib]
+crate-type = ["cdylib", "rlib", "staticlib"]
 # The `_lib` suffix may seem redundant but it is necessary
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 name = "focust_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
 
 [profile.dev]
-codegen-units = 256
+opt-level = 0
 debug = true
 debug-assertions = true
-lto = false
-opt-level = 0
 overflow-checks = true
+lto = false
 panic = "unwind"
+codegen-units = 256
 
 [profile.release]
-codegen-units = 1
-debug = false
-debug-assertions = false
-lto = true
 opt-level = 3
-overflow-checks = false
-panic = "unwind"         # Support catching panics of DND implementation on Windows platform
+debug = false
 strip = "debuginfo"
+debug-assertions = false
+overflow-checks = false
+lto = true
+panic = "unwind"  # Support catching panics of DND implementation on Windows platform
+codegen-units = 1
 
 [build-dependencies]
 serde_json = "1"
@@ -61,7 +61,7 @@ tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
 thiserror = "2.0.18"
-tokio = { version = "*", features = ["time", "macros"] }
+tokio = { version = "*", features = ["macros", "time"] }
 toml = "1.1"
 tracing = "0.1.44"
 tracing-appender = "0.2.5"
@@ -74,26 +74,37 @@ tauri = { version = "2", features = ["test"] }
 tempfile = "3.27.0"
 tokio = { version = "*", features = ["test-util"] }
 
-[target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = [
+[target."cfg(windows)".dependencies]
+windows = {
+  version = "0.62",
+  features = [
     "Win32_Foundation",
     "Win32_System_Power",
     "Win32_UI_WindowsAndMessaging",
-] }
+  ]
+}
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = [
-    "std",
+objc2-app-kit = {
+  version = "0.3",
+  default-features = false,
+  features = [
     "NSWorkspace",
-] }
-objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
+  ]
+}
+objc2-foundation = {
+  version = "0.3",
+  default-features = false,
+  features = [
     "NSNotification",
     "NSOperation",
     "block2",
-] }
+    "std",
+  ]
+}
 
 [target.'cfg(target_family = "unix")'.dependencies]
 tokio = { version = "*", features = ["process"] }
@@ -175,7 +186,7 @@ cast_possible_wrap = "allow"
 cast_sign_loss = "allow"
 struct_excessive_bools = "allow"
 
-
 # These lints will be gradually tightened in the future
 # allow_attributes_without_reason = "warn"
 missing_docs_in_private_items = "allow"
+missing_errors_doc = "allow"
