@@ -111,7 +111,7 @@ tokio = { version = "*", features = ["process"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 futures-util = "0.3"
-zbus = "5"
+zbus = "6"
 
 [package.metadata.cargo-machete]
 ignored = ["tauri-build"]
