@@ -75,7 +75,7 @@ tempfile = "3.27.0"
 tokio = { version = "*", features = ["test-util"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_System_Power",
     "Win32_UI_WindowsAndMessaging",
