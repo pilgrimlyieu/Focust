@@ -1,9 +1,12 @@
+use std::time::Duration;
+
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use tauri::{
     AppHandle,
     async_runtime::{JoinHandle, spawn},
 };
+use tokio::time::sleep;
 use zbus::{Connection, Proxy};
 
 pub(crate) struct WakeMonitor(JoinHandle<()>);
@@ -17,8 +20,11 @@ impl WakeMonitor {
     pub(crate) fn new(app: &AppHandle) -> Result<Self, !> {
         let app = app.clone();
         Ok(Self(spawn(async move {
-            let Err(error) = watch_resume(&app).await;
-            tracing::warn!("System wake notifications unavailable: {error:#}");
+            loop {
+                let Err(error) = watch_resume(&app).await;
+                tracing::warn!("System wake notifications interrupted, retrying: {error:#}");
+                sleep(Duration::from_secs(1)).await;
+            }
         })))
     }
 }

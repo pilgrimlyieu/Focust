@@ -12,6 +12,7 @@
 //!
 //! All D-Bus implementations are event-driven for zero-polling performance.
 
+use std::collections::HashMap;
 use std::env;
 use std::future;
 use std::future::Future;
@@ -26,18 +27,28 @@ use tokio::fs as tokio_fs;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 use tokio::time;
-use zbus::zvariant::{OwnedValue, Value};
-use zbus::{Connection, MessageStream, proxy};
+use zbus::proxy::CacheProperties;
+use zbus::{Connection, OwnedVariant, Proxy, proxy};
 
 use super::DndEvent;
 use crate::platform::dnd::INTERVAL_SECS;
+
+#[cfg(test)]
+#[path = "linux_tests.rs"]
+mod tests;
+
+const KDE_SERVICE: &str = "org.freedesktop.Notifications";
+const KDE_PATH: &str = "/org/freedesktop/Notifications";
+const RECONNECT_DELAY: StdDuration = StdDuration::from_secs(1);
 
 /// Linux DND monitor using D-Bus
 pub struct LinuxDndMonitor {
     desktop_env: DesktopEnvironment,
     is_monitoring: Arc<AtomicBool>,
     last_state: Arc<AtomicBool>,
+    kde_task: Option<JoinHandle<()>>,
 }
 
 /// Detected desktop environment
@@ -64,6 +75,7 @@ impl LinuxDndMonitor {
             desktop_env,
             is_monitoring: Arc::new(AtomicBool::new(false)),
             last_state: Arc::new(AtomicBool::new(false)),
+            kde_task: None,
         })
     }
 
@@ -123,7 +135,9 @@ impl LinuxDndMonitor {
         }
 
         tracing::info!("Stopping Linux DND monitoring");
-        // TODO: Cancel the spawned tasks properly instead of just setting the flag.
+        if let Some(task) = self.kde_task.take() {
+            task.abort();
+        }
         self.is_monitoring.store(false, Ordering::Release);
         future::ready(Ok(()))
     }
@@ -150,16 +164,16 @@ impl LinuxDndMonitor {
     // ========================================================================
 
     /// Monitor KDE Plasma DND via D-Bus
-    fn monitor_kde(&self, sender: mpsc::Sender<DndEvent>) {
+    fn monitor_kde(&mut self, sender: mpsc::Sender<DndEvent>) {
         let last_state = self.last_state.clone();
 
-        tokio::spawn(async move {
+        self.kde_task = Some(tokio::spawn(async move {
             monitor_kde_dbus(sender, last_state)
                 .await
                 .unwrap_or_else(|e| {
                     tracing::error!("KDE D-Bus monitoring error: {e}");
                 });
-        });
+        }));
     }
 
     /// Monitor XFCE DND via D-Bus
@@ -222,6 +236,14 @@ impl LinuxDndMonitor {
     }
 }
 
+impl Drop for LinuxDndMonitor {
+    fn drop(&mut self) {
+        if let Some(task) = self.kde_task.take() {
+            task.abort();
+        }
+    }
+}
+
 // ============================================================================
 // Desktop Environment Detection
 // ============================================================================
@@ -256,10 +278,15 @@ fn detect_desktop_environment() -> DesktopEnvironment {
 // ============================================================================
 
 /// Check KDE DND state via D-Bus
-#[expect(clippy::same_name_method)]
 async fn check_kde_dnd() -> Result<bool> {
+    let connection = Connection::session().await?;
+    check_kde_dnd_on_connection(&connection).await
+}
+
+#[expect(clippy::same_name_method)]
+async fn check_kde_dnd_on_connection(connection: &Connection) -> Result<bool> {
     #[proxy(
-        interface = "org.freedesktop.DBus.Properties",
+        interface = "org.freedesktop.Notifications",
         default_service = "org.freedesktop.Notifications",
         default_path = "/org/freedesktop/Notifications"
     )]
@@ -268,8 +295,10 @@ async fn check_kde_dnd() -> Result<bool> {
         fn inhibited(&self) -> zbus::Result<bool>;
     }
 
-    let connection = Connection::session().await?;
-    let proxy = KdeNotificationsProxy::new(&connection).await?;
+    let proxy = KdeNotificationsProxy::builder(connection)
+        .cache_properties(CacheProperties::No)
+        .build()
+        .await?;
     let inhibited = proxy.inhibited().await?;
 
     Ok(inhibited)
@@ -284,18 +313,15 @@ async fn check_xfce_dnd() -> Result<bool> {
         default_path = "/org/xfce/Xfconf"
     )]
     trait XfceXfconf {
-        fn get_property(&self, channel: &str, property: &str) -> zbus::Result<OwnedValue>;
+        fn get_property(&self, channel: &str, property: &str) -> zbus::Result<OwnedVariant>;
     }
-
     let connection = Connection::session().await?;
     let proxy = XfceXfconfProxy::new(&connection).await?;
     let value = proxy
         .get_property("xfce4-notifyd", "/do-not-disturb")
         .await?;
 
-    Ok(<Value<'_> as Clone>::clone(&value)
-        .downcast::<bool>()
-        .unwrap_or(false))
+    Ok(bool::try_from(value).unwrap_or(false))
 }
 
 /// Check GNOME DND state via gsettings
@@ -361,32 +387,114 @@ async fn monitor_kde_dbus(
     sender: mpsc::Sender<DndEvent>,
     last_state: Arc<AtomicBool>,
 ) -> Result<()> {
-    let connection = Connection::session().await?;
+    monitor_kde_with_connector(sender, last_state, Connection::session).await
+}
 
-    // Subscribe to PropertiesChanged signals
-    let mut stream = MessageStream::from(&connection);
-
-    while let Some(msg) = stream.next().await {
-        // Parse PropertiesChanged signal for Inhibited property
-        if let Ok(_msg) = msg
-            && let Ok(current_state) = check_kde_dnd().await
-        {
-            let last = last_state.load(Ordering::Relaxed);
-            if last != current_state {
-                last_state.store(current_state, Ordering::Relaxed);
-
-                let event = if current_state {
-                    DndEvent::Started
-                } else {
-                    DndEvent::Finished
-                };
-
-                tracing::info!("KDE DND state changed: {}", event.description());
-                sender.send(event).await?;
-            }
+async fn monitor_kde_with_connector<F, Fut>(
+    sender: mpsc::Sender<DndEvent>,
+    last_state: Arc<AtomicBool>,
+    connect: F,
+) -> Result<()>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = zbus::Result<Connection>>,
+{
+    let mut initialized = false;
+    loop {
+        let error = tokio::select! {
+            () = sender.closed() => return Ok(()),
+            result = async {
+                let connection = connect().await?;
+                monitor_kde_connection(&connection, &sender, &last_state, &mut initialized).await
+            } => result,
+        };
+        if let Err(error) = error {
+            tracing::warn!("KDE D-Bus monitoring interrupted, retrying: {error:#}");
+        }
+        tokio::select! {
+            () = sender.closed() => return Ok(()),
+            () = time::sleep(RECONNECT_DELAY) => {},
         }
     }
+}
 
+async fn monitor_kde_connection(
+    connection: &Connection,
+    sender: &mpsc::Sender<DndEvent>,
+    last_state: &AtomicBool,
+    initialized: &mut bool,
+) -> Result<()> {
+    let properties = Proxy::new(
+        connection,
+        KDE_SERVICE,
+        KDE_PATH,
+        "org.freedesktop.DBus.Properties",
+    )
+    .await?;
+    let mut signals = properties
+        .receive_signal_with_args("PropertiesChanged", &[(0, KDE_SERVICE)])
+        .await?;
+    let mut owners = properties.receive_owner_changed().await?;
+
+    // Subscribe first so changes between this read and the next event are queued.
+    let initial_state = check_kde_dnd_on_connection(connection).await?;
+    if *initialized {
+        send_kde_state(sender, last_state, initial_state).await?;
+    } else {
+        sender
+            .send(if initial_state {
+                DndEvent::Started
+            } else {
+                DndEvent::Finished
+            })
+            .await?;
+        last_state.store(initial_state, Ordering::Relaxed);
+        *initialized = true;
+    }
+    loop {
+        let current_state = tokio::select! {
+            signal = signals.next() => {
+                let signal = signal.context("KDE property stream ended")?;
+                let (interface, changed, invalidated): (String, HashMap<String, OwnedVariant>, Vec<String>) =
+                    signal.body().deserialize()?;
+                if interface != KDE_SERVICE {
+                    continue;
+                }
+                if let Some(value) = changed.get("Inhibited") {
+                    bool::try_from(value)?
+                } else if invalidated.iter().any(|name| name == "Inhibited") {
+                    check_kde_dnd_on_connection(connection).await?
+                } else {
+                    continue;
+                }
+            }
+            owner = owners.next() => {
+                let owner = owner.context("KDE owner stream ended")?;
+                if owner.is_none() {
+                    anyhow::bail!("KDE notification service disappeared");
+                }
+                check_kde_dnd_on_connection(connection).await?
+            }
+        };
+        send_kde_state(sender, last_state, current_state).await?;
+    }
+}
+
+async fn send_kde_state(
+    sender: &mpsc::Sender<DndEvent>,
+    last_state: &AtomicBool,
+    current_state: bool,
+) -> Result<()> {
+    if last_state.load(Ordering::Relaxed) != current_state {
+        let event = if current_state {
+            DndEvent::Started
+        } else {
+            DndEvent::Finished
+        };
+        sender.send(event).await?;
+        last_state.store(current_state, Ordering::Relaxed);
+        tracing::info!("KDE DND state changed: {}", event.description());
+    }
     Ok(())
 }
 
