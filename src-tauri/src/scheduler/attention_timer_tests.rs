@@ -15,21 +15,25 @@
 
 use tokio::sync::mpsc;
 
-use crate::config::AppConfig;
-use crate::core::schedule::{AttentionId, AttentionSettings, DaysOfWeek};
-use crate::core::theme::ThemeSettings;
-use crate::core::time::ShortTimes;
-use crate::scheduler::models::{Command, PauseReason};
-use crate::scheduler::test_helpers::manager::*;
-use crate::scheduler::test_helpers::state_machine::advance_time_and_yield;
-use crate::scheduler::test_helpers::*;
+use crate::{
+    config::AppConfig,
+    core::{
+        schedule::{AttentionId, AttentionSettings, DaysOfWeek},
+        theme::ThemeSettings,
+        time::ShortTimes,
+    },
+    scheduler::{
+        models::{Command, PauseReason},
+        test_helpers::{manager::*, state_machine::advance_time_and_yield, *},
+    },
+};
 
 // ============================================================================
 // Helper Functions
 // ============================================================================
 
 /// Create a config with attention settings
-fn config_with_attention(hour: u32, minute: u32, enabled: bool, days: DaysOfWeek) -> AppConfig {
+fn config_with_attention(hour: i8, minute: i8, enabled: bool, days: DaysOfWeek) -> AppConfig {
     let mut config = TestConfigBuilder::new().build();
 
     config.attentions = vec![AttentionSettings {

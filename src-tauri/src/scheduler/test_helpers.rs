@@ -13,17 +13,24 @@
 
 use std::time::{Duration as StdDuration, Instant};
 
-use chrono::{DateTime, Datelike, Duration, Local, NaiveTime, TimeZone, Timelike, Utc};
-use tauri::Manager;
-use tokio::task;
-use tokio::time;
-
-use crate::config::AppConfig;
-use crate::core::schedule::{
-    BaseBreakSettings, DaysOfWeek, LongBreakSettings, MiniBreakSettings, ScheduleSettings,
+use jiff::{
+    SignedDuration, Timestamp, ZonedDateTime,
+    civil::{Date, Time},
+    tz::TimeZone,
 };
-use crate::core::time::TimeRange;
-use crate::scheduler::shared_state;
+use tauri::Manager;
+use tokio::{task, time};
+
+use crate::{
+    config::AppConfig,
+    core::{
+        schedule::{
+            BaseBreakSettings, DaysOfWeek, LongBreakSettings, MiniBreakSettings, ScheduleSettings,
+        },
+        time::TimeRange,
+    },
+    scheduler::shared_state,
+};
 
 // ============================================================================
 // Configuration Builders
@@ -59,8 +66,8 @@ impl TestConfigBuilder {
             name: "Test Schedule".to_owned(),
             enabled: true,
             time_range: TimeRange {
-                start: NaiveTime::MIN,
-                end: NaiveTime::MIN,
+                start: Time::MIN,
+                end: Time::MIN,
             },
             days_of_week: DaysOfWeek::all(),
             notification_before_s: 0,
@@ -208,77 +215,73 @@ pub fn weekend_days() -> DaysOfWeek {
 /// ```ignore
 /// let dt = test_datetime(2025, 9, 3, 10, 30, 0);
 /// ```
-pub fn get_test_datetime(
-    year: i32,
-    month: u32,
-    day: u32,
-    hour: u32,
-    min: u32,
-    sec: u32,
-) -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(year, month, day, hour, min, sec)
-        .single()
+pub fn get_test_datetime(year: i16, month: i8, day: i8, hour: i8, min: i8, sec: i8) -> Timestamp {
+    Date::new(year, month, day)
+        .expect("Invalid test date")
+        .at(hour, min, sec, 0)
+        .to_zoned_datetime(TimeZone::UTC)
         .expect("Invalid test datetime")
+        .timestamp()
 }
 
 /// Create a UTC datetime from local datetime for testing
 pub fn get_test_datetime_with_local(
-    year: i32,
-    month: u32,
-    day: u32,
-    hour: u32,
-    min: u32,
-    sec: u32,
-) -> DateTime<Utc> {
-    Local
-        .with_ymd_and_hms(year, month, day, hour, min, sec)
-        .single()
-        .expect("Invalid test datetime")
-        .with_timezone(&Utc)
+    year: i16,
+    month: i8,
+    day: i8,
+    hour: i8,
+    min: i8,
+    sec: i8,
+) -> Timestamp {
+    get_test_local_datetime(year, month, day, hour, min, sec).timestamp()
 }
 
-/// Create a Local datetime for testing
+/// Create a datetime in the system time zone for testing
 pub fn get_test_local_datetime(
-    year: i32,
-    month: u32,
-    day: u32,
-    hour: u32,
-    min: u32,
-    sec: u32,
-) -> DateTime<Local> {
-    Local
-        .with_ymd_and_hms(year, month, day, hour, min, sec)
-        .single()
+    year: i16,
+    month: i8,
+    day: i8,
+    hour: i8,
+    min: i8,
+    sec: i8,
+) -> ZonedDateTime {
+    TimeZone::system()
+        .to_ambiguous_zoned_datetime(
+            Date::new(year, month, day)
+                .expect("Invalid test date")
+                .at(hour, min, sec, 0),
+        )
+        .unambiguous()
         .expect("Invalid test datetime")
 }
 
 /// Create a duration from milliseconds
-pub fn duration_ms(milliseconds: i64) -> Duration {
-    Duration::milliseconds(milliseconds)
+pub fn duration_ms(milliseconds: i64) -> SignedDuration {
+    SignedDuration::from_millis(milliseconds)
 }
 
 /// Create a duration from seconds
-pub fn duration_s(seconds: i64) -> Duration {
-    Duration::seconds(seconds)
+pub fn duration_s(seconds: i64) -> SignedDuration {
+    SignedDuration::from_secs(seconds)
 }
 
 /// Create a duration from minutes
-pub fn duration_m(minutes: i64) -> Duration {
-    Duration::minutes(minutes)
+pub fn duration_m(minutes: i64) -> SignedDuration {
+    SignedDuration::from_mins(minutes)
 }
 
 /// Create a duration from hours
-pub fn duration_h(hours: i64) -> Duration {
-    Duration::hours(hours)
+pub fn duration_h(hours: i64) -> SignedDuration {
+    SignedDuration::from_hours(hours)
 }
 
 /// Create a time helper
-pub fn naive_time(hour: u32, min: u32, sec: u32) -> NaiveTime {
-    NaiveTime::from_hms_opt(hour, min, sec).unwrap()
+pub fn naive_time(hour: i8, min: i8, sec: i8) -> Time {
+    Time::new(hour, min, sec, 0).unwrap()
 }
 
 /// Create a time range helper
-pub fn time_range(start_hour: u32, start_min: u32, end_hour: u32, end_min: u32) -> TimeRange {
+pub fn time_range(start_hour: i8, start_min: i8, end_hour: i8, end_min: i8) -> TimeRange {
     TimeRange {
         start: naive_time(start_hour, start_min, 0),
         end: naive_time(end_hour, end_min, 0),
@@ -288,8 +291,8 @@ pub fn time_range(start_hour: u32, start_min: u32, end_hour: u32, end_min: u32) 
 /// Create a full-day time range
 pub fn full_time_range() -> TimeRange {
     TimeRange {
-        start: NaiveTime::MIN,
-        end: NaiveTime::MIN,
+        start: Time::MIN,
+        end: Time::MIN,
     }
 }
 
@@ -305,24 +308,24 @@ pub fn full_time_range() -> TimeRange {
 /// # Example
 ///
 /// ```ignore
-/// assert_time_near(actual, expected, Duration::seconds(1));
+/// assert_time_near(actual, expected, SignedDuration::from_secs(1));
 /// ```
-pub fn assert_time_near(actual: DateTime<Utc>, expected: DateTime<Utc>, tolerance: Duration) {
-    let diff = (actual - expected).abs();
+pub fn assert_time_near(actual: Timestamp, expected: Timestamp, tolerance: SignedDuration) {
+    let diff = actual.duration_since(expected).abs();
     assert!(
         diff <= tolerance,
         "Time difference too large: expected {expected}, actual {actual}, diff: {} seconds (tolerance: {} seconds)",
-        diff.num_seconds(),
-        tolerance.num_seconds()
+        diff.as_secs(),
+        tolerance.as_secs()
     );
 }
 
 /// Assert that an option contains a value within a time tolerance
 #[expect(unused)]
 pub fn assert_time_option_near(
-    actual: Option<DateTime<Utc>>,
-    expected: DateTime<Utc>,
-    tolerance: Duration,
+    actual: Option<Timestamp>,
+    expected: Timestamp,
+    tolerance: SignedDuration,
 ) {
     match actual {
         Some(actual_time) => assert_time_near(actual_time, expected, tolerance),
@@ -406,7 +409,7 @@ mod tests {
 
     #[test]
     fn time_helpers() {
-        let dt = get_test_datetime(2025, 9, 3, 10, 30, 0);
+        let dt = get_test_datetime(2025, 9, 3, 10, 30, 0).to_zoned_datetime(TimeZone::UTC);
         assert_eq!(dt.year(), 2025);
         assert_eq!(dt.month(), 9);
         assert_eq!(dt.day(), 3);
@@ -416,9 +419,9 @@ mod tests {
 
     #[test]
     fn duration_helpers() {
-        assert_eq!(duration_s(60).num_seconds(), 60);
-        assert_eq!(duration_m(5).num_seconds(), 300);
-        assert_eq!(duration_h(2).num_seconds(), 7200);
+        assert_eq!(duration_s(60).as_secs(), 60);
+        assert_eq!(duration_m(5).as_secs(), 300);
+        assert_eq!(duration_h(2).as_secs(), 7200);
     }
 
     #[test]
@@ -450,18 +453,26 @@ mod tests {
 
 #[cfg(test)]
 pub mod state_machine {
-    use super::*;
-    use crate::config::SharedConfig;
-    use crate::core::payload::PromptPayloadStore;
-    use crate::core::suggestions::{SharedSuggestions, SuggestionsConfig};
-    use crate::scheduler::break_scheduler::BreakScheduler;
-    use crate::scheduler::event_emitter::TestEventEmitter;
-    use crate::scheduler::models::{SchedulerEvent, SchedulerStatus};
-    use crate::scheduler::shared_state::create_shared_state;
-
-    use tauri::AppHandle;
-    use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
+    use tauri::{
+        AppHandle,
+        test::{MockRuntime, mock_builder, mock_context, noop_assets},
+    };
     use tokio::sync::watch;
+
+    use super::*;
+    use crate::{
+        config::SharedConfig,
+        core::{
+            payload::PromptPayloadStore,
+            suggestions::{SharedSuggestions, SuggestionsConfig},
+        },
+        scheduler::{
+            break_scheduler::BreakScheduler,
+            event_emitter::TestEventEmitter,
+            models::{SchedulerEvent, SchedulerStatus},
+            shared_state::create_shared_state,
+        },
+    };
 
     /// Create a test break scheduler with mock dependencies
     ///
@@ -513,8 +524,8 @@ pub mod state_machine {
     /// 1. Advances tokio's mock time by the given duration
     /// 2. Yields multiple times to let tasks process
     /// 3. Sleeps briefly to ensure all async operations complete
-    pub async fn advance_time_and_yield(duration: chrono::Duration) {
-        let std_duration = duration.to_std().unwrap_or(StdDuration::ZERO);
+    pub async fn advance_time_and_yield(duration: SignedDuration) {
+        let std_duration = StdDuration::try_from(duration).unwrap_or(StdDuration::ZERO);
         time::advance(std_duration).await;
         // Yield multiple times to ensure scheduler processes
         for _ in 0..5 {
@@ -664,18 +675,21 @@ pub mod state_machine {
 
 #[cfg(test)]
 pub mod manager {
-    use super::*;
-    use crate::config::SharedConfig;
-    use crate::core::payload::PromptPayloadStore;
-    use crate::core::suggestions::{SharedSuggestions, SuggestionsConfig};
-    use crate::scheduler::event_emitter::TestEventEmitter;
-    use crate::scheduler::models::Command;
-    use crate::scheduler::shared_state::SharedState;
+    use tauri::{
+        AppHandle,
+        test::{MockRuntime, mock_builder, mock_context, noop_assets},
+    };
+    use tokio::sync::{mpsc, watch};
 
-    use tauri::AppHandle;
-    use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
-    use tokio::sync::mpsc;
-    use tokio::sync::watch;
+    use super::*;
+    use crate::{
+        config::SharedConfig,
+        core::{
+            payload::PromptPayloadStore,
+            suggestions::{SharedSuggestions, SuggestionsConfig},
+        },
+        scheduler::{event_emitter::TestEventEmitter, models::Command, shared_state::SharedState},
+    };
 
     /// Test environment for `SchedulerManager` integration tests
     ///

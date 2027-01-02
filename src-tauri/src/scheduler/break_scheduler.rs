@@ -1,26 +1,33 @@
-use std::fmt::{self, Display};
-use std::future::Future;
-use std::pin::Pin;
-use std::time::Duration as StdDuration;
-
-use chrono::{DateTime, Datelike, Duration, Local, Utc};
-use futures::future::pending;
-use tauri::{AppHandle, Manager, Runtime};
-use tokio::sync::{mpsc, watch};
-use tokio::time::sleep;
-
-use super::event_emitter::EventEmitter;
-use super::models::{
-    BreakInfo, Command, PauseReason, SchedulerEvent, SchedulerEventInfo, SchedulerStatus,
+use std::{
+    fmt::{self, Display},
+    future::Future,
+    pin::Pin,
+    time::Duration as StdDuration,
 };
-use super::shared_state::SharedState;
-use crate::config::{AppConfig, SharedConfig};
-use crate::core::break_kind::BreakKind;
-use crate::core::schedule::ScheduleSettings;
+
+use futures::future::pending;
+use jiff::{SignedDuration, Timestamp, tz::TimeZone};
+use tauri::{AppHandle, Manager, Runtime};
+use tokio::{
+    sync::{mpsc, watch},
+    time::sleep,
+};
+
+use super::{
+    event_emitter::EventEmitter,
+    models::{
+        BreakInfo, Command, PauseReason, SchedulerEvent, SchedulerEventInfo, SchedulerStatus,
+    },
+    shared_state::SharedState,
+};
 #[cfg(not(test))]
 use crate::platform::create_prompt_windows;
-use crate::platform::{close_prompt_windows, send_break_notification};
-use crate::scheduler::event::get_active_schedule;
+use crate::{
+    config::{AppConfig, SharedConfig},
+    core::{break_kind::BreakKind, schedule::ScheduleSettings},
+    platform::{close_prompt_windows, send_break_notification},
+    scheduler::event::get_active_schedule,
+};
 
 /// The state of the break scheduler
 #[derive(Debug, Clone, Copy)]
@@ -63,7 +70,7 @@ where
 
     // Break cycle state
     mini_break_counter: u8,
-    last_break_time: Option<DateTime<Utc>>,
+    last_break_time: Option<Timestamp>,
 
     // Shared state for session management
     shared_state: SharedState,
@@ -108,7 +115,7 @@ where
     /// Get last break time (for testing)
     #[cfg(test)]
     #[expect(dead_code)]
-    pub fn get_last_break_time(&self) -> Option<DateTime<Utc>> {
+    pub fn get_last_break_time(&self) -> Option<Timestamp> {
         self.last_break_time
     }
 
@@ -126,7 +133,7 @@ where
             let timer_duration = self.get_duration_for_current_state();
             let mut sleep_fut: Pin<Box<dyn Future<Output = ()> + Send>> =
                 if let Some(duration) = timer_duration {
-                    let std_duration = duration.to_std().unwrap_or(StdDuration::ZERO);
+                    let std_duration = StdDuration::try_from(duration).unwrap_or(StdDuration::ZERO);
                     Box::pin(sleep(std_duration))
                 } else {
                     Box::pin(pending()) // This future never completes
@@ -155,13 +162,13 @@ where
     }
 
     /// Get the duration of next timer based on current state
-    fn get_duration_for_current_state(&self) -> Option<Duration> {
-        let now = Utc::now();
+    fn get_duration_for_current_state(&self) -> Option<SignedDuration> {
+        let now = Timestamp::now();
         match &self.state {
-            BreakSchedulerState::WaitingForNotification(info) => {
-                info.notification_time.map(|notif_time| notif_time - now)
-            }
-            BreakSchedulerState::WaitingForBreak(info) => Some(info.break_time - now),
+            BreakSchedulerState::WaitingForNotification(info) => info
+                .notification_time
+                .map(|notif_time| notif_time.duration_since(now)),
+            BreakSchedulerState::WaitingForBreak(info) => Some(info.break_time.duration_since(now)),
             BreakSchedulerState::Paused(_)
             | BreakSchedulerState::Idle
             | BreakSchedulerState::InBreak(_) => None,
@@ -196,7 +203,7 @@ where
     /// # Parameters
     /// - `event`: The break event (must be `MiniBreak` or `LongBreak`)
     /// - `break_time`: The scheduled break time (used to calculate actual remaining seconds)
-    async fn send_notification(&self, event: &SchedulerEvent, break_time: DateTime<Utc>) {
+    async fn send_notification(&self, event: &SchedulerEvent, break_time: Timestamp) {
         debug_assert!(
             event.is_break(),
             "`send_notification` should only be called with break events"
@@ -212,8 +219,8 @@ where
         };
 
         // Calculate actual remaining seconds until break
-        let now = Utc::now();
-        let remaining_seconds = (break_time - now).num_seconds().max(0) as u32;
+        let now = Timestamp::now();
+        let remaining_seconds = break_time.duration_since(now).as_secs().max(0) as u32;
 
         send_break_notification(&self.app_handle, break_type, remaining_seconds)
             .await
@@ -261,7 +268,7 @@ where
     {
         let config = self.app_handle.state::<SharedConfig>();
         let config_guard = config.read().await;
-        let now_local = Utc::now().with_timezone(&Local);
+        let now_local = Timestamp::now().to_zoned_datetime(TimeZone::system());
         get_active_schedule(&config_guard, now_local.time(), now_local.weekday())
             .map_or(default, extractor)
     }
@@ -296,7 +303,7 @@ where
     {
         let config = self.app_handle.state::<SharedConfig>();
         let config_guard = config.read().await;
-        let now_local = Utc::now().with_timezone(&Local);
+        let now_local = Timestamp::now().to_zoned_datetime(TimeZone::system());
         get_active_schedule(&config_guard, now_local.time(), now_local.weekday())
             .and_then(|schedule| {
                 self.get_current_break_info()
@@ -422,7 +429,7 @@ where
                 return;
             };
 
-            let now = Utc::now();
+            let now = Timestamp::now();
 
             // Break time already passed -> execute immediately
             if break_info.break_time <= now {
@@ -473,7 +480,7 @@ where
 
     /// Calculate the next break based on current state and configuration
     fn calculate_next_break(&self, config: &AppConfig) -> Option<BreakInfo> {
-        let now = Utc::now();
+        let now = Timestamp::now();
         calculate_next_break_pure(config, now, self.mini_break_counter, self.last_break_time)
     }
 
@@ -541,12 +548,12 @@ where
 
     /// Update break timers after a break completes
     fn update_last_break_time(&mut self) {
-        self.last_break_time = Some(Utc::now());
+        self.last_break_time = Some(Timestamp::now());
     }
 
     /// Emit current break status to frontend
     fn emit_break_status(&self, break_info: &BreakInfo) {
-        let duration_to_wait = break_info.break_time - Utc::now();
+        let duration_to_wait = break_info.break_time.duration_since(Timestamp::now());
         let state = self.shared_state.read();
         let status = SchedulerStatus {
             paused: false,
@@ -554,8 +561,8 @@ where
             timed_pause_until: state.timed_pause_until_rfc3339(),
             next_event: Some(SchedulerEventInfo {
                 kind: break_info.event,
-                time: break_info.break_time.to_rfc3339(),
-                seconds_until: duration_to_wait.num_seconds() as i32,
+                time: break_info.break_time.to_string(),
+                seconds_until: duration_to_wait.as_secs() as i32,
             }),
             mini_break_counter: self.mini_break_counter,
         };
@@ -607,12 +614,12 @@ where
     /// This method does NOT update `last_break_time` because the break hasn't been
     /// completed yet, only postponed.
     async fn apply_postponed_break(&mut self, mut new_info: BreakInfo, notification_before_s: u32) {
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         // Calculate notification state
         let (new_state, should_notify_now) = if notification_before_s > 0 {
             let notif_time =
-                new_info.break_time - Duration::seconds(i64::from(notification_before_s));
+                new_info.break_time - SignedDuration::from_secs(i64::from(notification_before_s));
             if notif_time > now {
                 // Notification time in the future - schedule it
                 new_info.notification_time = Some(notif_time);
@@ -707,7 +714,7 @@ where
 
         // Get postpone parameters
         let postpone_s = self.get_postpone_duration_s().await;
-        let postpone_duration = Duration::seconds(i64::from(postpone_s));
+        let postpone_duration = SignedDuration::from_secs(i64::from(postpone_s));
         let notification_before_s = self.get_notification_before_s().await;
 
         // Create updated break info
@@ -722,7 +729,7 @@ where
                 "Postponing active break, will retry in {postpone_s}s (postpone_count: {})",
                 new_info.postpone_count
             );
-            new_info.break_time = Utc::now() + postpone_duration;
+            new_info.break_time = Timestamp::now() + postpone_duration;
             self.close_break_windows();
         } else {
             // Scenario 1: Break not yet triggered - delay the scheduled break time
@@ -785,7 +792,7 @@ where
         tracing::info!("Manually triggering break: {event}");
         // Create a new BreakInfo for manual trigger
         let test_info = BreakInfo {
-            break_time: Utc::now(),
+            break_time: Timestamp::now(),
             notification_time: None,
             event,
             postpone_count: 0,
@@ -858,11 +865,11 @@ where
 /// All inputs are explicit parameters.
 pub(crate) fn calculate_next_break_pure(
     config: &AppConfig,
-    now: DateTime<Utc>,
+    now: Timestamp,
     mini_break_counter: u8,
-    last_break_time: Option<DateTime<Utc>>,
+    last_break_time: Option<Timestamp>,
 ) -> Option<BreakInfo> {
-    let now_local = now.with_timezone(&Local);
+    let now_local = now.to_zoned_datetime(TimeZone::system());
 
     // Check if we're in an active schedule
     let active_schedule = get_active_schedule(config, now_local.time(), now_local.weekday())?;
@@ -888,7 +895,7 @@ pub(crate) fn calculate_next_break_pure(
     }
 
     // Calculate break time
-    let interval = Duration::seconds(i64::from(active_schedule.mini_breaks.interval_s));
+    let interval = SignedDuration::from_secs(i64::from(active_schedule.mini_breaks.interval_s));
     let base_time = last_break_time.unwrap_or(now);
     let break_time = base_time + interval;
 
@@ -896,8 +903,8 @@ pub(crate) fn calculate_next_break_pure(
     let notification_time = active_schedule
         .has_notification()
         .then(|| {
-            let notif_time =
-                break_time - Duration::seconds(i64::from(active_schedule.notification_before_s));
+            let notif_time = break_time
+                - SignedDuration::from_secs(i64::from(active_schedule.notification_before_s));
             (notif_time > now).then_some(notif_time)
         })
         .flatten();
@@ -911,7 +918,7 @@ pub(crate) fn calculate_next_break_pure(
 }
 
 fn resolve_manual_break_event(config: &AppConfig, kind: BreakKind) -> Option<SchedulerEvent> {
-    let now_local = Utc::now().with_timezone(&Local);
+    let now_local = Timestamp::now().to_zoned_datetime(TimeZone::system());
     let schedule = get_active_schedule(config, now_local.time(), now_local.weekday())
         .or_else(|| config.schedules.iter().find(|schedule| schedule.enabled))
         .or_else(|| config.schedules.first())?;
@@ -924,12 +931,14 @@ fn resolve_manual_break_event(config: &AppConfig, kind: BreakKind) -> Option<Sch
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::config::AppConfig;
-    use crate::core::schedule::{MiniBreakSettings, ScheduleSettings};
-    use crate::scheduler::test_helpers::*;
+    use jiff::civil::Weekday;
 
-    use chrono::Weekday;
+    use super::*;
+    use crate::{
+        config::AppConfig,
+        core::schedule::{MiniBreakSettings, ScheduleSettings},
+        scheduler::test_helpers::*,
+    };
 
     #[tokio::test]
     async fn system_wake_restarts_interval_from_now() {
@@ -942,7 +951,7 @@ mod tests {
             .notification_before_s(0)
             .build();
         let (mut scheduler, emitter, _shutdown_tx, _app) = create_test_break_scheduler(config);
-        scheduler.last_break_time = Some(Utc::now() - Duration::seconds(30));
+        scheduler.last_break_time = Some(Timestamp::now() - SignedDuration::from_secs(30));
         scheduler.transition_to_calculating().await;
         let before = get_latest_status(&emitter).next_event.unwrap();
         assert!((28..=30).contains(&before.seconds_until));
@@ -966,7 +975,7 @@ mod tests {
             config.schedules[0].enabled = true;
 
             let time = naive_time(10, 30, 0);
-            let day = Weekday::Mon;
+            let day = Weekday::Monday;
 
             let result = get_active_schedule(&config, time, day);
             assert!(result.is_some());
@@ -980,7 +989,7 @@ mod tests {
             config.schedules[0].enabled = true;
 
             let time = naive_time(20, 0, 0);
-            let day = Weekday::Mon;
+            let day = Weekday::Monday;
 
             let result = get_active_schedule(&config, time, day);
             assert!(result.is_none());
@@ -994,7 +1003,7 @@ mod tests {
             config.schedules[0].enabled = true;
 
             let time = naive_time(10, 0, 0);
-            let day = Weekday::Sat;
+            let day = Weekday::Saturday;
 
             let result = get_active_schedule(&config, time, day);
             assert!(result.is_none());
@@ -1008,7 +1017,7 @@ mod tests {
             config.schedules[0].enabled = false;
 
             let time = naive_time(10, 0, 0);
-            let day = Weekday::Mon;
+            let day = Weekday::Monday;
 
             let result = get_active_schedule(&config, time, day);
             assert!(result.is_none());
@@ -1025,7 +1034,7 @@ mod tests {
             config.schedules[0].mini_breaks.interval_s = 60;
             config.schedules[0].notification_before_s = 10;
 
-            let now = Utc::now();
+            let now = Timestamp::now();
             let result = calculate_next_break_pure(&config, now, 0, None);
 
             let break_info = result.unwrap();
@@ -1039,7 +1048,7 @@ mod tests {
             config.schedules[0].days_of_week = all_weekdays();
             config.schedules[0].mini_breaks.interval_s = 60;
 
-            let now = Utc::now();
+            let now = Timestamp::now();
             let last_break = now - duration_s(30);
 
             let result = calculate_next_break_pure(&config, now, 0, Some(last_break));
@@ -1055,7 +1064,7 @@ mod tests {
             config.schedules[0].days_of_week = all_weekdays();
             config.schedules[0].long_breaks.after_mini_breaks = 4;
 
-            let now = Utc::now();
+            let now = Timestamp::now();
 
             // Counter is 3 - should schedule mini break
             let result = calculate_next_break_pure(&config, now, 3, None);
@@ -1078,7 +1087,7 @@ mod tests {
             config.schedules[0].days_of_week = all_weekdays();
             config.schedules[0].mini_breaks.base.enabled = false;
 
-            let now = Utc::now();
+            let now = Timestamp::now();
             let result = calculate_next_break_pure(&config, now, 0, None);
 
             assert!(result.is_none());
@@ -1104,7 +1113,7 @@ mod tests {
             config.schedules[0].mini_breaks.interval_s = 60;
             config.schedules[0].notification_before_s = 10;
 
-            let now = Utc::now();
+            let now = Timestamp::now();
             let result = calculate_next_break_pure(&config, now, 0, None);
 
             let break_info = result.unwrap();
@@ -1121,7 +1130,7 @@ mod tests {
             config.schedules[0].mini_breaks.interval_s = 60;
             config.schedules[0].notification_before_s = 0;
 
-            let now = Utc::now();
+            let now = Timestamp::now();
             let result = calculate_next_break_pure(&config, now, 0, None);
 
             let break_info = result.unwrap();
@@ -1135,7 +1144,7 @@ mod tests {
             config.schedules[0].mini_breaks.interval_s = 20;
             config.schedules[0].notification_before_s = 30;
 
-            let now = Utc::now();
+            let now = Timestamp::now();
             let result = calculate_next_break_pure(&config, now, 0, None);
 
             // Notification time would be before now, so should be omitted
@@ -1193,7 +1202,7 @@ mod tests {
                 .notification_before_s(0)
                 .build();
 
-            let now = Utc::now();
+            let now = Timestamp::now();
             let result = calculate_next_break_pure(&config, now, 0, None);
 
             let break_info = result.unwrap();
@@ -1212,7 +1221,7 @@ mod tests {
                 .notification_before_s(120) // 2 minutes notification (exceeds interval)
                 .build();
 
-            let now = Utc::now();
+            let now = Timestamp::now();
             let result = calculate_next_break_pure(&config, now, 0, None);
 
             let break_info = result.unwrap();
@@ -1264,7 +1273,7 @@ mod tests {
 
             let result = calculate_next_break_pure(&config, now_morning, 0, None);
             let break_info = result.unwrap();
-            let break_duration = (break_info.break_time - now_morning).num_seconds();
+            let break_duration = break_info.break_time.duration_since(now_morning).as_secs();
             // Should be around 1800 seconds (30 minutes) from schedule1
             assert_duration_near(break_duration, 1800, 5);
 
@@ -1273,7 +1282,10 @@ mod tests {
 
             let result = calculate_next_break_pure(&config, now_afternoon, 0, None);
             let break_info = result.unwrap();
-            let break_duration = (break_info.break_time - now_afternoon).num_seconds();
+            let break_duration = break_info
+                .break_time
+                .duration_since(now_afternoon)
+                .as_secs();
             // Should be around 1200 seconds (20 minutes) from schedule2
             assert_duration_near(break_duration, 1200, 5);
 
@@ -1295,7 +1307,7 @@ mod tests {
                 .long_break_after_mini_breaks(3) // Trigger after 3 mini breaks
                 .build();
 
-            let now = Utc::now();
+            let now = Timestamp::now();
 
             // Counter = 0,1,2 should give mini breaks
             for counter in 0..=2 {
@@ -1323,7 +1335,7 @@ mod tests {
                 .long_breaks_enabled(false)
                 .build();
 
-            let now = Utc::now();
+            let now = Timestamp::now();
 
             // Even with counter >= threshold, should still give mini break
             let result = calculate_next_break_pure(&config, now, 5, None);

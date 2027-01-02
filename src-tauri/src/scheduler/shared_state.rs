@@ -129,10 +129,9 @@
 //! - `scheduler::manager`] - Command routing and state management
 //! - `monitors::dnd` - Example of session-aware monitoring
 
-use chrono::{DateTime, Utc};
-use std::sync::Arc;
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 
+use jiff::Timestamp;
 use parking_lot::RwLock;
 
 use super::models::{PauseReason, PauseReasons};
@@ -150,7 +149,7 @@ pub struct SharedSchedulerState {
     pause_reasons: PauseReasons,
 
     /// Expiration time for a timed manual pause.
-    timed_pause_until: Option<DateTime<Utc>>,
+    timed_pause_until: Option<Timestamp>,
 
     /// Whether currently in a break session (mini or long)
     ///
@@ -273,13 +272,13 @@ impl SharedSchedulerState {
     ///
     /// Cleared automatically when the [`PauseReason::TimedManual`] reason is
     /// removed via [`Self::remove_pause_reason`].
-    pub fn set_timed_pause_until(&mut self, until: DateTime<Utc>) {
+    pub fn set_timed_pause_until(&mut self, until: Timestamp) {
         self.timed_pause_until = Some(until);
     }
 
     /// Get the expiration time for the active timed manual pause.
     #[must_use]
-    pub fn timed_pause_until(&self) -> Option<DateTime<Utc>> {
+    pub fn timed_pause_until(&self) -> Option<Timestamp> {
         self.timed_pause_until
     }
 
@@ -287,7 +286,7 @@ impl SharedSchedulerState {
     /// [`SchedulerStatus`](super::models::SchedulerStatus).
     #[must_use]
     pub fn timed_pause_until_rfc3339(&self) -> Option<String> {
-        self.timed_pause_until.map(|until| until.to_rfc3339())
+        self.timed_pause_until.map(|until| until.to_string())
     }
 
     /// Check if in any session (break or attention)
@@ -407,6 +406,8 @@ pub fn create_shared_state() -> SharedState {
 
 #[cfg(test)]
 mod tests {
+    use jiff::SignedDuration;
+
     use super::*;
 
     #[test]
@@ -463,7 +464,7 @@ mod tests {
         let mut state = SharedSchedulerState::new();
 
         state.add_pause_reason(PauseReason::TimedManual);
-        state.set_timed_pause_until(Utc::now() + chrono::Duration::minutes(15));
+        state.set_timed_pause_until(Timestamp::now() + SignedDuration::from_mins(15));
         assert!(state.timed_pause_until().is_some());
 
         // Removing the TimedManual reason must clear the expiration time
@@ -477,7 +478,7 @@ mod tests {
 
         state.add_pause_reason(PauseReason::TimedManual);
         state.add_pause_reason(PauseReason::Dnd);
-        state.set_timed_pause_until(Utc::now() + chrono::Duration::minutes(15));
+        state.set_timed_pause_until(Timestamp::now() + SignedDuration::from_mins(15));
 
         // Removing an unrelated reason must not touch the expiration time
         state.remove_pause_reason(PauseReason::Dnd);

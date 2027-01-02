@@ -1,13 +1,18 @@
-use bitflags::bitflags;
-use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
 use std::fmt::{self, Display};
+
+use bitflags::bitflags;
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
 use strum_macros::{Display as StrumDisplay, EnumIter, EnumString};
 use ts_rs::TS;
 
-use crate::config::AppConfig;
-use crate::core::break_kind::BreakKind;
-use crate::core::schedule::{AttentionId, BreakId};
+use crate::{
+    config::AppConfig,
+    core::{
+        break_kind::BreakKind,
+        schedule::{AttentionId, BreakId},
+    },
+};
 
 // ============================================================================
 // Event Types - Sent to Frontend
@@ -70,8 +75,8 @@ impl SchedulerEvent {
 /// Internal representation of a scheduled break (used by `BreakScheduler`)
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BreakInfo {
-    pub break_time: DateTime<Utc>,
-    pub notification_time: Option<DateTime<Utc>>,
+    pub break_time: Timestamp,
+    pub notification_time: Option<Timestamp>,
     pub event: SchedulerEvent,
     pub postpone_count: u8,
 }

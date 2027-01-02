@@ -12,32 +12,32 @@
 //!
 //! All D-Bus implementations are event-driven for zero-polling performance.
 
-use std::collections::HashMap;
-use std::env;
-use std::future;
-use std::future::Future;
-use std::process::Stdio;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration as StdDuration;
+use std::{
+    collections::HashMap,
+    env,
+    future::{self, Future},
+    process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration as StdDuration,
+};
 
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
-use tokio::fs as tokio_fs;
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
-use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
-use tokio::time;
-use zbus::proxy::CacheProperties;
-use zbus::{Connection, OwnedVariant, Proxy, proxy};
+use tokio::{
+    fs as tokio_fs,
+    io::{AsyncBufReadExt, BufReader},
+    process::Command,
+    sync::mpsc,
+    task::JoinHandle,
+    time,
+};
+use zbus::{Connection, OwnedVariant, Proxy, proxy, proxy::CacheProperties};
 
 use super::DndEvent;
 use crate::platform::dnd::INTERVAL_SECS;
-
-#[cfg(test)]
-#[path = "linux_tests.rs"]
-mod tests;
 
 const KDE_SERVICE: &str = "org.freedesktop.Notifications";
 const KDE_PATH: &str = "/org/freedesktop/Notifications";

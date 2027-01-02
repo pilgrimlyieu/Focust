@@ -3,29 +3,30 @@
 //! This module handles creating and configuring Tauri windows for displaying
 //! break prompts and the settings interface.
 
-use rand::{RngExt, seq::IndexedRandom};
 use std::{
     fs,
     path::{Path, PathBuf},
     time::Duration as StdDuration,
 };
-use tauri::async_runtime::spawn as tauri_spawn;
-use tauri::{AppHandle, Listener, Manager, Monitor, Runtime, WebviewUrl, WebviewWindowBuilder};
-use tokio::sync::oneshot;
-use tokio::time;
 
-use crate::core::{
-    break_kind::BreakKind,
-    suggestions::{SharedSuggestions, sample_suggestion_for_break},
-    theme::BackgroundType,
+use jiff::Timestamp;
+use rand::{RngExt, seq::IndexedRandom};
+use tauri::{
+    AppHandle, Listener, Manager, Monitor, Runtime, WebviewUrl, WebviewWindowBuilder,
+    async_runtime::spawn as tauri_spawn,
 };
-use crate::core::{
-    payload::{EventKind, PromptPayload},
-    theme::{BackgroundSource, ResolvedBackground},
+use tokio::{sync::oneshot, time};
+
+use crate::{
+    config::{AppConfig, SharedConfig},
+    core::{
+        break_kind::BreakKind,
+        payload::{EventKind, PromptPayload, PromptPayloadStore},
+        suggestions::{SharedSuggestions, SuggestionsConfig, sample_suggestion_for_break},
+        theme::{BackgroundSource, BackgroundType, ResolvedBackground},
+    },
+    scheduler::SchedulerEvent,
 };
-use crate::scheduler::SchedulerEvent;
-use crate::{config::AppConfig, core::suggestions::SuggestionsConfig};
-use crate::{config::SharedConfig, core::payload::PromptPayloadStore};
 
 const ALLOWED_EXTENSIONS_LOWERCASE: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp", "gif"];
 
@@ -66,7 +67,7 @@ pub async fn create_prompt_windows<R: Runtime>(
                 SchedulerEvent::MiniBreak(_) | SchedulerEvent::LongBreak(_) => "break",
                 SchedulerEvent::Attention(_) => "attention",
             },
-            chrono::Utc::now().timestamp_millis()
+            Timestamp::now().as_millisecond()
         );
 
         // Store payload for frontend retrieval

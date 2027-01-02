@@ -1,14 +1,19 @@
-use chrono::{DateTime, Duration, Utc};
 use std::{future, pin::Pin, time::Duration as StdDuration};
-use tauri::{AppHandle, Emitter, Manager, Runtime};
-use tokio::sync::{mpsc, watch};
-use tokio::time::{Instant, sleep_until};
 
-use super::attention_timer::AttentionTimer;
-use super::break_scheduler::BreakScheduler;
-use super::event_emitter::TauriEventEmitter;
-use super::models::{Command, PauseReason, SchedulerStatus};
-use super::shared_state::{SharedState, create_shared_state};
+use jiff::{SignedDuration, Timestamp};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tokio::{
+    sync::{mpsc, watch},
+    time::{Instant, sleep_until},
+};
+
+use super::{
+    attention_timer::AttentionTimer,
+    break_scheduler::BreakScheduler,
+    event_emitter::TauriEventEmitter,
+    models::{Command, PauseReason, SchedulerStatus},
+    shared_state::{SharedState, create_shared_state},
+};
 use crate::{config::SharedConfig, scheduler::SchedulerEvent};
 
 type Timer = Pin<Box<dyn future::Future<Output = ()> + Send>>;
@@ -61,7 +66,7 @@ impl TimedPauseTimer {
     ///
     /// If neither the monotonic nor the wall-clock deadline has been reached
     /// yet, the timer re-arms itself for the next re-check.
-    fn on_tick(&mut self, wall_deadline: Option<DateTime<Utc>>) -> bool {
+    fn on_tick(&mut self, wall_deadline: Option<Timestamp>) -> bool {
         let Some(deadline) = self.deadline else {
             // Tick fired without an armed deadline; treat as spurious.
             self.disarm();
@@ -69,7 +74,7 @@ impl TimedPauseTimer {
         };
 
         let monotonic_expired = Instant::now() >= deadline;
-        let wall_expired = wall_deadline.is_some_and(|until| Utc::now() >= until);
+        let wall_expired = wall_deadline.is_some_and(|until| Timestamp::now() >= until);
         if monotonic_expired || wall_expired {
             self.disarm();
             return true;
@@ -277,7 +282,7 @@ pub(crate) async fn broadcast_commands<R: Runtime>(
                             continue;
                         }
 
-                        let until = Utc::now() + Duration::minutes(i64::from(minutes));
+                        let until = Timestamp::now() + SignedDuration::from_mins(i64::from(minutes));
                         shared_state.write().set_timed_pause_until(until);
                         timed_pause_timer.arm(minutes);
 

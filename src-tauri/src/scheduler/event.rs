@@ -1,5 +1,7 @@
-use chrono::Utc;
-use chrono::{DateTime, Local, NaiveTime, Weekday};
+use jiff::{
+    Timestamp, ZonedDateTime,
+    civil::{Time, Weekday},
+};
 
 use crate::{config::AppConfig, core::schedule::ScheduleSettings};
 
@@ -7,18 +9,18 @@ use crate::{config::AppConfig, core::schedule::ScheduleSettings};
 // The EventSource pattern is deprecated in favor of direct calculation
 
 pub struct SchedulingContext<'a> {
-    pub now_utc: DateTime<Utc>,
-    pub now_local: DateTime<Local>,
+    pub now_utc: Timestamp,
+    pub now_local: ZonedDateTime,
     pub config: &'a AppConfig,
     pub mini_break_counter: u8,
-    pub last_break_time: Option<DateTime<Utc>>,
+    pub last_break_time: Option<Timestamp>,
 }
 
 /// Get the active schedule for a given time and day
 #[must_use]
 pub fn get_active_schedule(
     config: &AppConfig,
-    now_time: NaiveTime,
+    now_time: Time,
     now_day: Weekday,
 ) -> Option<&ScheduleSettings> {
     config.schedules.iter().find(|s| {
@@ -28,12 +30,10 @@ pub fn get_active_schedule(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::config::AppConfig;
-    use crate::core::schedule::ScheduleSettings;
-    use crate::scheduler::test_helpers::*;
+    use jiff::civil::Weekday;
 
-    use chrono::Weekday;
+    use super::*;
+    use crate::{config::AppConfig, core::schedule::ScheduleSettings, scheduler::test_helpers::*};
 
     fn create_test_config() -> AppConfig {
         use crate::core::schedule::DaysOfWeek;
@@ -70,7 +70,7 @@ mod tests {
     fn get_active_schedule_during_weekday() {
         let config = create_test_config();
         let now_time = naive_time(10, 30, 0);
-        let now_day = Weekday::Mon;
+        let now_day = Weekday::Monday;
 
         let active_schedule = get_active_schedule(&config, now_time, now_day);
 
@@ -82,7 +82,7 @@ mod tests {
         let config = create_test_config();
         // Too late
         let now_time = naive_time(8, 0, 0);
-        let now_day = Weekday::Tue;
+        let now_day = Weekday::Tuesday;
 
         let active_schedule = get_active_schedule(&config, now_time, now_day);
         assert!(active_schedule.is_none());
@@ -93,7 +93,7 @@ mod tests {
         let config = create_test_config();
         // Weekend
         let now_time = naive_time(11, 0, 0);
-        let now_day = Weekday::Sat;
+        let now_day = Weekday::Saturday;
 
         let active_schedule = get_active_schedule(&config, now_time, now_day);
         assert_eq!(active_schedule.unwrap().name, "Weekend Schedule");
@@ -104,7 +104,7 @@ mod tests {
         let config = create_test_config();
         // Match Weekday and Disabled schedule, but Disabled should be ignored
         let now_time = naive_time(10, 0, 0);
-        let now_day = Weekday::Mon;
+        let now_day = Weekday::Monday;
 
         let active_schedule = get_active_schedule(&config, now_time, now_day);
         assert_eq!(active_schedule.unwrap().name, "Weekday Schedule");
@@ -115,7 +115,7 @@ mod tests {
         let config = create_test_config();
         // Disabled
         let now_time = naive_time(21, 0, 0);
-        let now_day = Weekday::Mon;
+        let now_day = Weekday::Monday;
 
         let active_schedule = get_active_schedule(&config, now_time, now_day);
         assert!(active_schedule.is_none());
@@ -128,7 +128,7 @@ mod tests {
             ..Default::default()
         };
         let now_time = naive_time(10, 0, 0);
-        let now_day = Weekday::Mon;
+        let now_day = Weekday::Monday;
 
         let active_schedule = get_active_schedule(&config, now_time, now_day);
         assert!(active_schedule.is_none());

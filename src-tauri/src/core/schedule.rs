@@ -1,9 +1,11 @@
-use std::fmt::{self, Display};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::{
+    fmt::{self, Display},
+    sync::atomic::{AtomicU32, Ordering},
+};
 
 use bitflags::bitflags;
-use chrono::Weekday;
-use serde::{Deserialize, Serialize};
+use jiff::civil::Weekday;
+use serde::{Deserialize, Serialize, de::Error};
 use ts_rs::TS;
 
 use crate::core::{
@@ -20,7 +22,7 @@ bitflags! {
     /// Flags representing days of the week
     ///
     /// This is an internal representation using bitflags for efficient storage and operations.
-    /// For communication with frontend and serialization, it converts to/from `Vec<Weekday>`.
+    /// For communication with frontend and serialization, it uses weekday abbreviations.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct DaysOfWeek: u8 {
         const SUNDAY    = 1 << 0; // 0b0000000
@@ -36,13 +38,13 @@ bitflags! {
 impl From<Weekday> for DaysOfWeek {
     fn from(day: Weekday) -> Self {
         match day {
-            Weekday::Sun => DaysOfWeek::SUNDAY,
-            Weekday::Mon => DaysOfWeek::MONDAY,
-            Weekday::Tue => DaysOfWeek::TUESDAY,
-            Weekday::Wed => DaysOfWeek::WEDNESDAY,
-            Weekday::Thu => DaysOfWeek::THURSDAY,
-            Weekday::Fri => DaysOfWeek::FRIDAY,
-            Weekday::Sat => DaysOfWeek::SATURDAY,
+            Weekday::Sunday => DaysOfWeek::SUNDAY,
+            Weekday::Monday => DaysOfWeek::MONDAY,
+            Weekday::Tuesday => DaysOfWeek::TUESDAY,
+            Weekday::Wednesday => DaysOfWeek::WEDNESDAY,
+            Weekday::Thursday => DaysOfWeek::THURSDAY,
+            Weekday::Friday => DaysOfWeek::FRIDAY,
+            Weekday::Saturday => DaysOfWeek::SATURDAY,
         }
     }
 }
@@ -50,13 +52,13 @@ impl From<Weekday> for DaysOfWeek {
 impl From<DaysOfWeek> for Weekday {
     fn from(days: DaysOfWeek) -> Self {
         match days {
-            DaysOfWeek::SUNDAY => Weekday::Sun,
-            DaysOfWeek::MONDAY => Weekday::Mon,
-            DaysOfWeek::TUESDAY => Weekday::Tue,
-            DaysOfWeek::WEDNESDAY => Weekday::Wed,
-            DaysOfWeek::THURSDAY => Weekday::Thu,
-            DaysOfWeek::FRIDAY => Weekday::Fri,
-            DaysOfWeek::SATURDAY => Weekday::Sat,
+            DaysOfWeek::SUNDAY => Weekday::Sunday,
+            DaysOfWeek::MONDAY => Weekday::Monday,
+            DaysOfWeek::TUESDAY => Weekday::Tuesday,
+            DaysOfWeek::WEDNESDAY => Weekday::Wednesday,
+            DaysOfWeek::THURSDAY => Weekday::Thursday,
+            DaysOfWeek::FRIDAY => Weekday::Friday,
+            DaysOfWeek::SATURDAY => Weekday::Saturday,
             _ => unreachable!("Attempted to convert multiple DaysOfWeek to a single Weekday"),
         }
     }
@@ -115,24 +117,45 @@ impl Default for DaysOfWeek {
     }
 }
 
-// Custom serialization: serialize as Vec<Weekday> for compatibility
+// Keep the weekday abbreviations used by existing config files and the frontend.
 impl Serialize for DaysOfWeek {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
     {
-        self.to_vec().serialize(serializer)
+        serializer.collect_seq(self.iter().map(|day| match Weekday::from(day) {
+            Weekday::Monday => "Mon",
+            Weekday::Tuesday => "Tue",
+            Weekday::Wednesday => "Wed",
+            Weekday::Thursday => "Thu",
+            Weekday::Friday => "Fri",
+            Weekday::Saturday => "Sat",
+            Weekday::Sunday => "Sun",
+        }))
     }
 }
 
-// Custom deserialization: deserialize from Vec<Weekday>
 impl<'de> Deserialize<'de> for DaysOfWeek {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
-        let days = Vec::<Weekday>::deserialize(deserializer)?;
-        Ok(Self::from_vec(&days))
+        let days = Vec::<String>::deserialize(deserializer)?;
+        let mut result = Self::empty();
+        for day in days {
+            let weekday = match day.to_ascii_lowercase().as_str() {
+                "mon" | "monday" => Weekday::Monday,
+                "tue" | "tuesday" => Weekday::Tuesday,
+                "wed" | "wednesday" => Weekday::Wednesday,
+                "thu" | "thursday" => Weekday::Thursday,
+                "fri" | "friday" => Weekday::Friday,
+                "sat" | "saturday" => Weekday::Saturday,
+                "sun" | "sunday" => Weekday::Sunday,
+                _ => return Err(D::Error::custom(format!("invalid weekday: {day}"))),
+            };
+            result.insert(Self::from(weekday));
+        }
+        Ok(result)
     }
 }
 
@@ -262,8 +285,8 @@ pub struct ScheduleSettings {
     /// Time range during which the schedule is active
     pub time_range: TimeRange,
     /// Days of the week when the schedule is active
-    /// Internally stored as bitflags, but serialized as `Vec<Weekday>` for compatibility
-    #[ts(as = "Vec<Weekday>")]
+    /// Internally stored as bitflags, but serialized as weekday abbreviations for compatibility
+    #[ts(as = "Vec<String>")]
     pub days_of_week: DaysOfWeek,
     /// Notification time before breaks in seconds
     pub notification_before_s: u32,
@@ -337,8 +360,8 @@ pub struct AttentionSettings {
     /// Times when the attention should trigger
     pub times: ShortTimes,
     /// Days of the week when the attention should trigger
-    /// Internally stored as bitflags, but serialized as `Vec<Weekday>` for compatibility
-    #[ts(as = "Vec<Weekday>")]
+    /// Internally stored as bitflags, but serialized as weekday abbreviations for compatibility
+    #[ts(as = "Vec<String>")]
     pub days_of_week: DaysOfWeek,
     /// Title of the attention reminder
     pub title: String,
@@ -371,16 +394,16 @@ mod tests {
     // DaysOfWeek tests
     #[test]
     fn days_of_week_from_single_weekday() {
-        assert_eq!(DaysOfWeek::from(Weekday::Mon), DaysOfWeek::MONDAY);
-        assert_eq!(DaysOfWeek::from(Weekday::Sun), DaysOfWeek::SUNDAY);
+        assert_eq!(DaysOfWeek::from(Weekday::Monday), DaysOfWeek::MONDAY);
+        assert_eq!(DaysOfWeek::from(Weekday::Sunday), DaysOfWeek::SUNDAY);
     }
 
     #[test]
     fn days_of_week_contains_day() {
         let days = DaysOfWeek::MONDAY | DaysOfWeek::FRIDAY;
-        assert!(days.contains_day(Weekday::Mon));
-        assert!(days.contains_day(Weekday::Fri));
-        assert!(!days.contains_day(Weekday::Wed));
+        assert!(days.contains_day(Weekday::Monday));
+        assert!(days.contains_day(Weekday::Friday));
+        assert!(!days.contains_day(Weekday::Wednesday));
     }
 
     #[test]
@@ -388,7 +411,10 @@ mod tests {
         let days = DaysOfWeek::MONDAY | DaysOfWeek::WEDNESDAY | DaysOfWeek::FRIDAY;
         let vec = days.to_vec();
         assert_eq!(vec.len(), 3);
-        assert_eq!(vec, vec![Weekday::Mon, Weekday::Wed, Weekday::Fri]);
+        assert_eq!(
+            vec,
+            vec![Weekday::Monday, Weekday::Wednesday, Weekday::Friday]
+        );
     }
 
     #[test]
@@ -396,7 +422,10 @@ mod tests {
         // Even if created out of order, to_vec should return in week order
         let days = DaysOfWeek::FRIDAY | DaysOfWeek::MONDAY | DaysOfWeek::WEDNESDAY;
         let vec = days.to_vec();
-        assert_eq!(vec, vec![Weekday::Mon, Weekday::Wed, Weekday::Fri]);
+        assert_eq!(
+            vec,
+            vec![Weekday::Monday, Weekday::Wednesday, Weekday::Friday]
+        );
     }
 
     #[test]
@@ -408,19 +437,19 @@ mod tests {
 
     #[test]
     fn days_of_week_from_vec() {
-        let vec = vec![Weekday::Tue, Weekday::Thu, Weekday::Sat];
+        let vec = vec![Weekday::Tuesday, Weekday::Thursday, Weekday::Saturday];
         let days = DaysOfWeek::from_vec(&vec);
-        assert!(days.contains_day(Weekday::Tue));
-        assert!(days.contains_day(Weekday::Thu));
-        assert!(days.contains_day(Weekday::Sat));
-        assert!(!days.contains_day(Weekday::Mon));
+        assert!(days.contains_day(Weekday::Tuesday));
+        assert!(days.contains_day(Weekday::Thursday));
+        assert!(days.contains_day(Weekday::Saturday));
+        assert!(!days.contains_day(Weekday::Monday));
     }
 
     #[test]
     fn days_of_week_from_vec_with_duplicates() {
-        let vec = vec![Weekday::Mon, Weekday::Mon, Weekday::Tue];
+        let vec = vec![Weekday::Monday, Weekday::Monday, Weekday::Tuesday];
         let days = DaysOfWeek::from_vec(&vec);
-        assert_eq!(days.to_vec(), vec![Weekday::Mon, Weekday::Tue]);
+        assert_eq!(days.to_vec(), vec![Weekday::Monday, Weekday::Tuesday]);
     }
 
     #[test]
@@ -428,13 +457,13 @@ mod tests {
         let days = DaysOfWeek::all();
         assert_eq!(days.to_vec().len(), 7);
         for day in &[
-            Weekday::Mon,
-            Weekday::Tue,
-            Weekday::Wed,
-            Weekday::Thu,
-            Weekday::Fri,
-            Weekday::Sat,
-            Weekday::Sun,
+            Weekday::Monday,
+            Weekday::Tuesday,
+            Weekday::Wednesday,
+            Weekday::Thursday,
+            Weekday::Friday,
+            Weekday::Saturday,
+            Weekday::Sunday,
         ] {
             assert!(days.contains_day(*day));
         }
@@ -444,19 +473,19 @@ mod tests {
     fn days_of_week_workdays() {
         let days = DaysOfWeek::workdays();
         assert_eq!(days.to_vec().len(), 5);
-        assert!(days.contains_day(Weekday::Mon));
-        assert!(days.contains_day(Weekday::Fri));
-        assert!(!days.contains_day(Weekday::Sat));
-        assert!(!days.contains_day(Weekday::Sun));
+        assert!(days.contains_day(Weekday::Monday));
+        assert!(days.contains_day(Weekday::Friday));
+        assert!(!days.contains_day(Weekday::Saturday));
+        assert!(!days.contains_day(Weekday::Sunday));
     }
 
     #[test]
     fn days_of_week_weekend() {
         let days = DaysOfWeek::weekend();
         assert_eq!(days.to_vec().len(), 2);
-        assert!(days.contains_day(Weekday::Sat));
-        assert!(days.contains_day(Weekday::Sun));
-        assert!(!days.contains_day(Weekday::Fri));
+        assert!(days.contains_day(Weekday::Saturday));
+        assert!(days.contains_day(Weekday::Sunday));
+        assert!(!days.contains_day(Weekday::Friday));
     }
 
     #[test]
@@ -473,10 +502,10 @@ mod tests {
     fn days_of_week_deserialization() {
         let json = r#"["Mon","Wed","Fri"]"#;
         let days: DaysOfWeek = serde_json::from_str(json).unwrap();
-        assert!(days.contains_day(Weekday::Mon));
-        assert!(days.contains_day(Weekday::Wed));
-        assert!(days.contains_day(Weekday::Fri));
-        assert!(!days.contains_day(Weekday::Tue));
+        assert!(days.contains_day(Weekday::Monday));
+        assert!(days.contains_day(Weekday::Wednesday));
+        assert!(days.contains_day(Weekday::Friday));
+        assert!(!days.contains_day(Weekday::Tuesday));
     }
 
     #[test]

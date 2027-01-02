@@ -1,30 +1,38 @@
-use std::fmt::{self, Display};
-use std::future::Future;
-use std::pin::Pin;
-use std::time::Duration as StdDuration;
+use std::{
+    fmt::{self, Display},
+    future::Future,
+    pin::Pin,
+    time::Duration as StdDuration,
+};
 
-use chrono::offset::LocalResult;
-use chrono::{DateTime, Duration, Local, Utc};
-use chrono::{Datelike, NaiveDate, NaiveTime};
 use futures::future::pending;
-use tauri::async_runtime::spawn as tauri_spawn;
-use tauri::{AppHandle, Manager, Runtime};
-use tokio::sync::{mpsc, watch};
-use tokio::time::sleep;
+use jiff::{
+    SignedDuration, Span, Timestamp, ZonedDateTime,
+    civil::{Date, Time},
+    tz::{AmbiguousOffset, TimeZone},
+};
+use tauri::{AppHandle, Manager, Runtime, async_runtime::spawn as tauri_spawn};
+use tokio::{
+    sync::{mpsc, watch},
+    time::sleep,
+};
 
-use super::event_emitter::EventEmitter;
-use super::models::{Command, PauseReason, SchedulerEvent};
-use super::shared_state::SharedState;
-use crate::config::{AppConfig, SharedConfig};
-use crate::core::schedule::AttentionId;
-use crate::core::schedule::AttentionSettings;
-use crate::platform::create_prompt_windows;
+use super::{
+    event_emitter::EventEmitter,
+    models::{Command, PauseReason, SchedulerEvent},
+    shared_state::SharedState,
+};
+use crate::{
+    config::{AppConfig, SharedConfig},
+    core::schedule::{AttentionId, AttentionSettings},
+    platform::create_prompt_windows,
+};
 
 /// Information about a scheduled attention
 #[derive(Debug, Clone)]
 struct AttentionInfo {
     attention_id: AttentionId,
-    attention_time: DateTime<Utc>,
+    attention_time: Timestamp,
 }
 
 /// The state of the attention timer
@@ -95,7 +103,7 @@ where
     /// Get next attention info (for testing)
     #[cfg(test)]
     #[expect(dead_code)]
-    pub fn get_next_attention_info(&self) -> Option<(AttentionId, DateTime<Utc>)> {
+    pub fn get_next_attention_info(&self) -> Option<(AttentionId, Timestamp)> {
         match &self.state {
             AttentionTimerState::WaitingForAttention(info) => {
                 Some((info.attention_id, info.attention_time))
@@ -116,7 +124,7 @@ where
             let timer_duration = self.get_duration_for_current_state();
             let mut sleep_fut: Pin<Box<dyn Future<Output = ()> + Send>> =
                 if let Some(duration) = timer_duration {
-                    let std_duration = duration.to_std().unwrap_or(StdDuration::ZERO);
+                    let std_duration = StdDuration::try_from(duration).unwrap_or(StdDuration::ZERO);
                     Box::pin(sleep(std_duration))
                 } else {
                     Box::pin(pending()) // This future never completes
@@ -146,10 +154,12 @@ where
     }
 
     /// Get the duration of next timer based on current state
-    fn get_duration_for_current_state(&self) -> Option<Duration> {
-        let now = Utc::now();
+    fn get_duration_for_current_state(&self) -> Option<SignedDuration> {
+        let now = Timestamp::now();
         match &self.state {
-            AttentionTimerState::WaitingForAttention(info) => Some(info.attention_time - now),
+            AttentionTimerState::WaitingForAttention(info) => {
+                Some(info.attention_time.duration_since(now))
+            }
             AttentionTimerState::Paused(_) | AttentionTimerState::Idle => None,
         }
     }
@@ -230,15 +240,15 @@ where
         };
 
         if let Some(info) = attention_info {
-            let now = Utc::now();
+            let now = Timestamp::now();
             if info.attention_time <= now {
                 tracing::warn!("Attention time already passed, executing immediately");
                 Box::pin(self.execute_attention(info.attention_id)).await;
             } else {
-                let duration_to_wait = info.attention_time - now;
+                let duration_to_wait = info.attention_time.duration_since(now);
                 tracing::info!(
                     "Transitioning to WaitingForAttention, next in {} seconds",
-                    duration_to_wait.num_seconds()
+                    duration_to_wait.as_secs()
                 );
                 self.state = AttentionTimerState::WaitingForAttention(info);
             }
@@ -297,14 +307,14 @@ where
 /// Calculate the next attention time across all enabled attentions
 pub(crate) fn calculate_next_attention(
     attentions: &[AttentionSettings],
-) -> Option<(AttentionId, DateTime<Utc>)> {
-    let now = Utc::now();
-    let now_local = now.with_timezone(&Local);
+) -> Option<(AttentionId, Timestamp)> {
+    let now = Timestamp::now();
+    let now_local = now.to_zoned_datetime(TimeZone::system());
 
     attentions
         .iter()
         .filter_map(|attention| {
-            get_next_attention_time(attention, now_local).map(|time| (attention.id, time))
+            get_next_attention_time(attention, &now_local).map(|time| (attention.id, time))
         })
         .min_by_key(|(_, time)| *time)
 }
@@ -312,8 +322,8 @@ pub(crate) fn calculate_next_attention(
 /// Get the next occurrence time for a specific attention
 pub(crate) fn get_next_attention_time(
     attention: &AttentionSettings,
-    now: DateTime<Local>,
-) -> Option<DateTime<Utc>> {
+    now: &ZonedDateTime,
+) -> Option<Timestamp> {
     if !attention.enabled || attention.times.is_empty() || attention.days_of_week.is_empty() {
         tracing::debug!(
             "Attention '{}' is disabled or has no times/days configured.",
@@ -322,28 +332,31 @@ pub(crate) fn get_next_attention_time(
         return None;
     }
 
-    let now_date = now.date_naive();
+    let now_date = now.date();
     let now_time = now.time();
 
-    let to_utc = |dt_local: DateTime<Local>| -> DateTime<Utc> {
+    let to_utc = |dt_local: ZonedDateTime| -> Timestamp {
         tracing::debug!(
             "Found potential attention '{}' time: {} (local)",
             attention.name,
-            dt_local.to_rfc2822()
+            dt_local
         );
-        dt_local.with_timezone(&Utc)
+        dt_local.timestamp()
     };
 
-    let build_datetime = |date: NaiveDate, time: NaiveTime| -> Option<DateTime<Local>> {
-        match date.and_time(time).and_local_timezone(Local) {
-            LocalResult::Single(dt) => Some(dt),
-            LocalResult::Ambiguous(dt1, _) => {
+    let build_datetime = |date: Date, time: Time| -> Option<ZonedDateTime> {
+        let datetime = now
+            .time_zone()
+            .to_ambiguous_zoned_datetime(date.to_datetime(time));
+        match datetime.offset() {
+            AmbiguousOffset::Unambiguous { .. } => datetime.unambiguous().ok(),
+            AmbiguousOffset::Fold { .. } => {
                 tracing::warn!(
                     "Ambiguous local time encountered for {time} on {date}. Using the first one."
                 );
-                Some(dt1)
+                datetime.earlier().ok()
             }
-            LocalResult::None => {
+            AmbiguousOffset::Gap { .. } => {
                 tracing::error!("No valid local time found for {time} on {date}.");
                 None
             }
@@ -360,7 +373,7 @@ pub(crate) fn get_next_attention_time(
 
     // Check next 7 days
     for i in 1..=7 {
-        let next_date = now_date + chrono::Duration::days(i);
+        let next_date = now_date.checked_add(Span::new().days(i)).ok()?;
         if attention.days_of_week.contains_day(next_date.weekday())
             && let Some(first_time) = attention.times.first()
             && let Some(dt_local) = build_datetime(next_date, first_time)
@@ -377,12 +390,16 @@ pub(crate) fn get_next_attention_time(
 
 #[cfg(test)]
 mod tests {
+    use jiff::civil::Weekday;
+
     use super::*;
-    use crate::core::schedule::AttentionSettings;
-    use crate::core::schedule::DaysOfWeek;
-    use crate::core::time::ShortTimes;
-    use crate::scheduler::test_helpers::*;
-    use chrono::{Timelike, Weekday};
+    use crate::{
+        core::{
+            schedule::{AttentionSettings, DaysOfWeek},
+            time::ShortTimes,
+        },
+        scheduler::test_helpers::*,
+    };
 
     #[tokio::test]
     async fn system_wake_discards_overdue_attention_without_resuming_pauses() {
@@ -395,7 +412,7 @@ mod tests {
         );
         timer.state = AttentionTimerState::WaitingForAttention(AttentionInfo {
             attention_id: AttentionId::new(),
-            attention_time: Utc::now() - Duration::minutes(10),
+            attention_time: Timestamp::now() - SignedDuration::from_mins(10),
         });
         timer.handle_command(Command::SystemResumed).await;
         assert!(matches!(timer.state, AttentionTimerState::Idle));
@@ -416,6 +433,36 @@ mod tests {
         use super::*;
 
         #[test]
+        fn repeated_local_time_uses_first_occurrence() {
+            let attention = AttentionSettings {
+                times: ShortTimes::new(vec![naive_time(1, 30, 0)]),
+                ..Default::default()
+            };
+            let now: ZonedDateTime = "2025-11-02T00:00:00-04:00[America/New_York]"
+                .parse()
+                .unwrap();
+            // 01:30 occurs twice; the first occurrence is at 05:30 UTC.
+            let expected: Timestamp = "2025-11-02T05:30:00Z".parse().unwrap();
+
+            assert_eq!(get_next_attention_time(&attention, &now), Some(expected));
+        }
+
+        #[test]
+        fn nonexistent_local_time_is_skipped() {
+            let attention = AttentionSettings {
+                times: ShortTimes::new(vec![naive_time(2, 30, 0)]),
+                ..Default::default()
+            };
+            let now: ZonedDateTime = "2025-03-09T00:00:00-05:00[America/New_York]"
+                .parse()
+                .unwrap();
+            // 02:30 does not exist today; schedule it on the following day.
+            let expected: Timestamp = "2025-03-10T06:30:00Z".parse().unwrap();
+
+            assert_eq!(get_next_attention_time(&attention, &now), Some(expected));
+        }
+
+        #[test]
         fn returns_next_time_today() {
             let attention = AttentionSettings {
                 enabled: true,
@@ -426,11 +473,11 @@ mod tests {
 
             let now = get_test_local_datetime(2025, 9, 3, 9, 0, 0);
 
-            let result = get_next_attention_time(&attention, now);
+            let result = get_next_attention_time(&attention, &now);
 
             let next_time = result.unwrap();
-            assert_eq!(next_time.with_timezone(&Local).hour(), 10);
-            assert_eq!(next_time.with_timezone(&Local).day(), 3);
+            assert_eq!(next_time.to_zoned_datetime(TimeZone::system()).hour(), 10);
+            assert_eq!(next_time.to_zoned_datetime(TimeZone::system()).day(), 3);
         }
 
         #[test]
@@ -444,11 +491,11 @@ mod tests {
 
             let now = get_test_local_datetime(2025, 9, 3, 15, 0, 0);
 
-            let result = get_next_attention_time(&attention, now);
+            let result = get_next_attention_time(&attention, &now);
 
             let next_time = result.unwrap();
-            assert_eq!(next_time.with_timezone(&Local).hour(), 10);
-            assert_eq!(next_time.with_timezone(&Local).day(), 4);
+            assert_eq!(next_time.to_zoned_datetime(TimeZone::system()).hour(), 10);
+            assert_eq!(next_time.to_zoned_datetime(TimeZone::system()).day(), 4);
         }
 
         #[test]
@@ -462,7 +509,7 @@ mod tests {
 
             let now = get_test_local_datetime(2025, 9, 3, 9, 0, 0);
 
-            let result = get_next_attention_time(&attention, now);
+            let result = get_next_attention_time(&attention, &now);
             assert!(result.is_none());
         }
 
@@ -477,7 +524,7 @@ mod tests {
 
             let now = get_test_local_datetime(2025, 9, 3, 9, 0, 0);
 
-            let result = get_next_attention_time(&attention, now);
+            let result = get_next_attention_time(&attention, &now);
             assert!(result.is_none());
         }
 
@@ -492,10 +539,13 @@ mod tests {
 
             let now = get_test_local_datetime(2025, 9, 2, 9, 0, 0);
 
-            let result = get_next_attention_time(&attention, now);
+            let result = get_next_attention_time(&attention, &now);
 
             let next_time = result.unwrap();
-            assert_eq!(next_time.with_timezone(&Local).weekday(), Weekday::Wed);
+            assert_eq!(
+                next_time.to_zoned_datetime(TimeZone::system()).weekday(),
+                Weekday::Wednesday
+            );
         }
 
         #[test]
@@ -513,11 +563,11 @@ mod tests {
 
             let now = get_test_local_datetime(2025, 9, 3, 10, 0, 0);
 
-            let result = get_next_attention_time(&attention, now);
+            let result = get_next_attention_time(&attention, &now);
 
             let next_time = result.unwrap();
-            assert_eq!(next_time.with_timezone(&Local).hour(), 12);
-            assert_eq!(next_time.with_timezone(&Local).day(), 3);
+            assert_eq!(next_time.to_zoned_datetime(TimeZone::system()).hour(), 12);
+            assert_eq!(next_time.to_zoned_datetime(TimeZone::system()).day(), 3);
         }
     }
 
@@ -624,7 +674,7 @@ mod tests {
 
             assert!(result.is_some(), "Should return an attention");
             let (_id, time) = result.unwrap();
-            let hour = time.with_timezone(&Local).hour();
+            let hour = time.to_zoned_datetime(TimeZone::system()).hour();
             // Should be one of the configured times
             assert!(
                 hour == 9 || hour == 14 || hour == 18,
@@ -655,7 +705,7 @@ mod tests {
 
             let (_id, time) = result.unwrap();
             // Should return the enabled attention's time (14:00)
-            assert_eq!(time.with_timezone(&Local).hour(), 14);
+            assert_eq!(time.to_zoned_datetime(TimeZone::system()).hour(), 14);
         }
     }
 
@@ -676,11 +726,11 @@ mod tests {
             // Current time is exactly 10:00
             let now = get_test_local_datetime(2025, 9, 3, 10, 0, 0);
 
-            let result = get_next_attention_time(&attention, now);
+            let result = get_next_attention_time(&attention, &now);
 
             let next_time = result.unwrap();
             // Should return 14:00 (next time after current)
-            assert_eq!(next_time.with_timezone(&Local).hour(), 14);
+            assert_eq!(next_time.to_zoned_datetime(TimeZone::system()).hour(), 14);
         }
 
         /// Test: Last time of day passed, should go to next day
@@ -696,12 +746,12 @@ mod tests {
             // Current time is 20:00 (all times passed)
             let now = get_test_local_datetime(2025, 9, 3, 20, 0, 0);
 
-            let result = get_next_attention_time(&attention, now);
+            let result = get_next_attention_time(&attention, &now);
 
             let next_time = result.unwrap();
             // Should return next day at 9:00
-            assert_eq!(next_time.with_timezone(&Local).day(), 4);
-            assert_eq!(next_time.with_timezone(&Local).hour(), 9);
+            assert_eq!(next_time.to_zoned_datetime(TimeZone::system()).day(), 4);
+            assert_eq!(next_time.to_zoned_datetime(TimeZone::system()).hour(), 9);
         }
 
         /// Test: Weekend-only attention on weekday should skip to weekend
@@ -717,11 +767,14 @@ mod tests {
             // Wednesday 2025-09-03
             let now = get_test_local_datetime(2025, 9, 3, 9, 0, 0);
 
-            let result = get_next_attention_time(&attention, now);
+            let result = get_next_attention_time(&attention, &now);
 
             let next_time = result.unwrap();
             // Should skip to Saturday (2025-09-06)
-            assert_eq!(next_time.with_timezone(&Local).weekday(), Weekday::Sat);
+            assert_eq!(
+                next_time.to_zoned_datetime(TimeZone::system()).weekday(),
+                Weekday::Saturday
+            );
         }
 
         /// Test: Single day attention
@@ -737,12 +790,15 @@ mod tests {
             // Monday morning
             let now = get_test_local_datetime(2025, 9, 1, 9, 0, 0);
 
-            let result = get_next_attention_time(&attention, now);
+            let result = get_next_attention_time(&attention, &now);
 
             let next_time = result.unwrap();
             // Should skip to Friday (2025-09-05)
-            assert_eq!(next_time.with_timezone(&Local).weekday(), Weekday::Fri);
-            assert_eq!(next_time.with_timezone(&Local).hour(), 10);
+            assert_eq!(
+                next_time.to_zoned_datetime(TimeZone::system()).weekday(),
+                Weekday::Friday
+            );
+            assert_eq!(next_time.to_zoned_datetime(TimeZone::system()).hour(), 10);
         }
 
         /// Test: Multiple times at different parts of day
@@ -762,13 +818,13 @@ mod tests {
             // Test at 23:30 (after last time)
             let now = get_test_local_datetime(2025, 9, 3, 23, 30, 0);
 
-            let result = get_next_attention_time(&attention, now);
+            let result = get_next_attention_time(&attention, &now);
 
             let next_time = result.unwrap();
             // Should return next day at 00:30
-            assert_eq!(next_time.with_timezone(&Local).day(), 4);
-            assert_eq!(next_time.with_timezone(&Local).hour(), 0);
-            assert_eq!(next_time.with_timezone(&Local).minute(), 30);
+            assert_eq!(next_time.to_zoned_datetime(TimeZone::system()).day(), 4);
+            assert_eq!(next_time.to_zoned_datetime(TimeZone::system()).hour(), 0);
+            assert_eq!(next_time.to_zoned_datetime(TimeZone::system()).minute(), 30);
         }
 
         /// Test: Empty `days_of_week` should return None
@@ -783,7 +839,7 @@ mod tests {
 
             let now = get_test_local_datetime(2025, 9, 3, 9, 0, 0);
 
-            let result = get_next_attention_time(&attention, now);
+            let result = get_next_attention_time(&attention, &now);
             assert!(result.is_none());
         }
 
@@ -799,12 +855,15 @@ mod tests {
 
             let now = get_test_local_datetime(2025, 9, 3, 9, 0, 0); // Wednesday
 
-            let result = get_next_attention_time(&attention, now);
+            let result = get_next_attention_time(&attention, &now);
 
             let next_time = result.unwrap();
             // Should wrap to next Monday (2025-09-08)
-            assert_eq!(next_time.with_timezone(&Local).weekday(), Weekday::Mon);
-            assert_eq!(next_time.with_timezone(&Local).day(), 8);
+            assert_eq!(
+                next_time.to_zoned_datetime(TimeZone::system()).weekday(),
+                Weekday::Monday
+            );
+            assert_eq!(next_time.to_zoned_datetime(TimeZone::system()).day(), 8);
         }
 
         /// Test: Wrap around week when exactly one week ahead
@@ -819,12 +878,15 @@ mod tests {
 
             let now = get_test_local_datetime(2025, 9, 1, 10, 0, 0); // Monday
 
-            let result = get_next_attention_time(&attention, now);
+            let result = get_next_attention_time(&attention, &now);
 
             let next_time = result.unwrap();
             // Should wrap to next Monday (2025-09-08)
-            assert_eq!(next_time.with_timezone(&Local).weekday(), Weekday::Mon);
-            assert_eq!(next_time.with_timezone(&Local).day(), 8);
+            assert_eq!(
+                next_time.to_zoned_datetime(TimeZone::system()).weekday(),
+                Weekday::Monday
+            );
+            assert_eq!(next_time.to_zoned_datetime(TimeZone::system()).day(), 8);
         }
     }
 }

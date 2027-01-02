@@ -3,30 +3,36 @@
 //! This module manages the system tray icon, handles menu updates based on
 //! scheduler state, and provides tray-related event handling.
 
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration as StdDuration,
 };
-use std::time::Duration as StdDuration;
 
-use chrono::{DateTime, Utc};
-use tauri::async_runtime::spawn as tauri_spawn;
+use jiff::Timestamp;
 use tauri::{
     AppHandle, Listener, Manager, Runtime,
+    async_runtime::spawn as tauri_spawn,
     menu::{IsMenuItem, Menu, MenuBuilder, MenuItemBuilder, Submenu, SubmenuBuilder},
     tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent},
 };
-use tokio::sync::mpsc;
-use tokio::time::sleep;
+use tokio::{sync::mpsc, time::sleep};
 
-use crate::config::{AdvancedConfig, SharedConfig};
-use crate::core::break_kind::BreakKind;
-use crate::platform::{
-    create_settings_window, get_strings,
-    i18n::{LANGUAGE_FALLBACK, LanguageStrings, TrayStrings},
+use crate::{
+    cmd::SchedulerCmd,
+    config::{AdvancedConfig, SharedConfig},
+    core::break_kind::BreakKind,
+    platform::{
+        create_settings_window, get_strings,
+        i18n::{LANGUAGE_FALLBACK, LanguageStrings, TrayStrings},
+    },
+    scheduler::{
+        PauseReason,
+        models::{Command, SchedulerStatus},
+    },
 };
-use crate::scheduler::models::{Command, SchedulerStatus};
-use crate::{cmd::SchedulerCmd, scheduler::PauseReason};
 
 /// Menu id prefix for timed pause items; the suffix carries the duration in minutes.
 const PAUSE_FOR_MENU_ID_PREFIX: &str = "pause_for_";
@@ -50,7 +56,7 @@ pub enum TrayUpdate {
         /// Whether the scheduler is paused.
         paused: bool,
         /// Expiration time of the active timed pause, if any.
-        timed_pause_until: Option<DateTime<Utc>>,
+        timed_pause_until: Option<Timestamp>,
     },
 }
 
@@ -166,7 +172,7 @@ fn build_tray_menu<R: Runtime>(
     app: &AppHandle<R>,
     strings: &LanguageStrings,
     paused: bool,
-    timed_pause_until: Option<DateTime<Utc>>,
+    timed_pause_until: Option<Timestamp>,
     pause_durations_minutes: &[u32],
 ) -> tauri::Result<Menu<R>> {
     let tray_text = &strings.tray;
@@ -322,8 +328,7 @@ fn listen_for_scheduler_status<R: Runtime>(app: &AppHandle<R>, tray_state: TrayS
             let timed_pause_until = status
                 .timed_pause_until
                 .as_deref()
-                .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-                .map(|value| value.with_timezone(&Utc));
+                .and_then(|value| value.parse::<Timestamp>().ok());
 
             // Send update message to tray update task
             if let Ok(sender_option) = tray_state.tray_sender.lock()
@@ -466,10 +471,14 @@ fn format_pause_duration(tray_text: &TrayStrings, minutes: u32) -> String {
 }
 
 /// Format the remaining time of a timed pause, rounded up to whole minutes
-fn format_timed_pause_remaining(tray_text: &TrayStrings, until: DateTime<Utc>) -> String {
+fn format_timed_pause_remaining(tray_text: &TrayStrings, until: Timestamp) -> String {
     // max(1) keeps expired pauses at "1 min"; unsigned_abs is then a lossless
     // i64 -> u64 conversion (signed div_ceil is unstable, `int_roundings`)
-    let remaining_seconds = (until - Utc::now()).num_seconds().max(1).unsigned_abs();
+    let remaining_seconds = until
+        .duration_since(Timestamp::now())
+        .as_secs()
+        .max(1)
+        .unsigned_abs();
     let minutes = remaining_seconds.div_ceil(60);
     tray_text
         .remaining_minutes
@@ -481,8 +490,8 @@ fn format_timed_pause_remaining(tray_text: &TrayStrings, until: DateTime<Utc>) -
 ///
 /// The label shows `ceil(remaining / 60)` minutes, so it flips exactly when
 /// the remaining time crosses a whole-minute boundary.
-fn duration_until_next_minute_flip(until: DateTime<Utc>) -> Option<StdDuration> {
-    let remaining_seconds = (until - Utc::now()).num_seconds();
+fn duration_until_next_minute_flip(until: Timestamp) -> Option<StdDuration> {
+    let remaining_seconds = until.duration_since(Timestamp::now()).as_secs();
     if remaining_seconds <= 0 {
         return None;
     }
@@ -494,7 +503,7 @@ fn duration_until_next_minute_flip(until: DateTime<Utc>) -> Option<StdDuration> 
 
 #[cfg(test)]
 mod tests {
-    use chrono::Duration;
+    use jiff::SignedDuration;
 
     use super::*;
 
@@ -513,14 +522,14 @@ mod tests {
         let tray_text = TrayStrings::default();
 
         // 30 seconds left rounds up to 1 minute
-        let until = Utc::now() + Duration::seconds(30);
+        let until = Timestamp::now() + SignedDuration::from_secs(30);
         assert_eq!(
             format_timed_pause_remaining(&tray_text, until),
             "1 min left"
         );
 
         // A hair over 14 minutes rounds up to 15
-        let until = Utc::now() + Duration::seconds(14 * 60 + 5);
+        let until = Timestamp::now() + SignedDuration::from_secs(14 * 60 + 5);
         assert_eq!(
             format_timed_pause_remaining(&tray_text, until),
             "15 min left"
@@ -530,7 +539,7 @@ mod tests {
     #[test]
     fn format_timed_pause_remaining_clamps_expired_to_one_minute() {
         let tray_text = TrayStrings::default();
-        let until = Utc::now() - Duration::minutes(5);
+        let until = Timestamp::now() - SignedDuration::from_mins(5);
         assert_eq!(
             format_timed_pause_remaining(&tray_text, until),
             "1 min left"
@@ -540,19 +549,19 @@ mod tests {
     #[test]
     fn next_minute_flip_matches_label_boundaries() {
         // Mid-minute: sleep to the next whole-minute boundary
-        let until = Utc::now() + Duration::seconds(14 * 60 + 30);
+        let until = Timestamp::now() + SignedDuration::from_secs(14 * 60 + 30);
         let refresh_in = duration_until_next_minute_flip(until).unwrap();
         assert!((29..=30).contains(&refresh_in.as_secs()), "{refresh_in:?}");
 
         // Just after arming a whole-minute pause: close to a full minute
-        let until = Utc::now() + Duration::seconds(15 * 60);
+        let until = Timestamp::now() + SignedDuration::from_secs(15 * 60);
         let refresh_in = duration_until_next_minute_flip(until).unwrap();
         assert!((59..=60).contains(&refresh_in.as_secs()), "{refresh_in:?}");
     }
 
     #[test]
     fn next_minute_flip_stops_after_expiration() {
-        let until = Utc::now() - Duration::seconds(5);
+        let until = Timestamp::now() - SignedDuration::from_secs(5);
         assert_eq!(duration_until_next_minute_flip(until), None);
     }
 }

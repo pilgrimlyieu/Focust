@@ -28,14 +28,17 @@
 mod tests {
     use std::time::Duration as StdDuration;
 
-    use chrono::Duration;
-    use tokio::sync::mpsc;
-    use tokio::time;
+    use jiff::SignedDuration;
+    use tokio::{sync::mpsc, time};
 
-    use crate::scheduler::models::{Command, PauseReason};
-    use crate::scheduler::test_helpers::TestConfigBuilder;
-    use crate::scheduler::test_helpers::manager::{create_manager_test_env, spawn_test_manager};
-    use crate::scheduler::test_helpers::state_machine::advance_time_and_yield;
+    use crate::scheduler::{
+        models::{Command, PauseReason},
+        test_helpers::{
+            TestConfigBuilder,
+            manager::{create_manager_test_env, spawn_test_manager},
+            state_machine::advance_time_and_yield,
+        },
+    };
 
     /// Test concurrent signals from all three monitors simultaneously
     ///
@@ -55,7 +58,7 @@ mod tests {
         let (cmd_tx, cmd_rx) = mpsc::channel(32);
 
         spawn_test_manager(&env, cmd_rx).await;
-        advance_time_and_yield(Duration::seconds(1)).await;
+        advance_time_and_yield(SignedDuration::from_secs(1)).await;
 
         // Spawn three concurrent tasks that send Pause commands simultaneously
         let tx1 = cmd_tx.clone();
@@ -80,7 +83,7 @@ mod tests {
 
         // Wait for all tasks to complete
         let _ = tokio::join!(task1, task2, task3);
-        advance_time_and_yield(Duration::milliseconds(100)).await;
+        advance_time_and_yield(SignedDuration::from_millis(100)).await;
 
         // Verify all three pause reasons are recorded
         let state = env.shared_state.read();
@@ -113,7 +116,7 @@ mod tests {
         let (cmd_tx, cmd_rx) = mpsc::channel(32);
 
         spawn_test_manager(&env, cmd_rx).await;
-        advance_time_and_yield(Duration::seconds(1)).await;
+        advance_time_and_yield(SignedDuration::from_secs(1)).await;
 
         // Rapid cycling: 200 pause/resume cycles
         for i in 1..=200 {
@@ -121,7 +124,7 @@ mod tests {
                 .send(Command::Pause(PauseReason::Manual))
                 .await
                 .unwrap();
-            advance_time_and_yield(Duration::milliseconds(10)).await;
+            advance_time_and_yield(SignedDuration::from_millis(10)).await;
 
             // Verify paused
             {
@@ -138,7 +141,7 @@ mod tests {
                 .send(Command::Resume(PauseReason::Manual))
                 .await
                 .unwrap();
-            advance_time_and_yield(Duration::milliseconds(10)).await;
+            advance_time_and_yield(SignedDuration::from_millis(10)).await;
 
             // Verify resumed
             {
@@ -179,7 +182,7 @@ mod tests {
         let (cmd_tx, cmd_rx) = mpsc::channel(64); // Larger buffer for stress test
 
         spawn_test_manager(&env, cmd_rx).await;
-        advance_time_and_yield(Duration::seconds(1)).await;
+        advance_time_and_yield(SignedDuration::from_secs(1)).await;
 
         // Send 2000 commands: alternating Pause/Resume
         for i in 0..1000 {
@@ -196,12 +199,12 @@ mod tests {
 
             // Yield occasionally to let processing happen
             if i % 100 == 0 {
-                advance_time_and_yield(Duration::milliseconds(10)).await;
+                advance_time_and_yield(SignedDuration::from_millis(10)).await;
             }
         }
 
         // Let all commands process
-        advance_time_and_yield(Duration::milliseconds(500)).await;
+        advance_time_and_yield(SignedDuration::from_millis(500)).await;
 
         // Final state should be consistent
         let state = env.shared_state.read();
@@ -233,7 +236,7 @@ mod tests {
         let (cmd_tx, cmd_rx) = mpsc::channel(64);
 
         spawn_test_manager(&env, cmd_rx).await;
-        advance_time_and_yield(Duration::seconds(1)).await;
+        advance_time_and_yield(SignedDuration::from_secs(1)).await;
 
         // Start monitor storm: rapid pause/resume from multiple monitors
         let storm_tx = cmd_tx.clone();
@@ -255,12 +258,12 @@ mod tests {
                 .send(Command::UpdateConfig(Box::new(new_config.clone())))
                 .await
                 .unwrap();
-            advance_time_and_yield(Duration::milliseconds(50)).await;
+            advance_time_and_yield(SignedDuration::from_millis(50)).await;
         }
 
         // Wait for storm to complete
         let _ = storm_task.await;
-        advance_time_and_yield(Duration::milliseconds(200)).await;
+        advance_time_and_yield(SignedDuration::from_millis(200)).await;
 
         // Verify state is consistent
         let state = env.shared_state.read();
@@ -285,7 +288,7 @@ mod tests {
         let (cmd_tx, cmd_rx) = mpsc::channel(32);
 
         spawn_test_manager(&env, cmd_rx).await;
-        advance_time_and_yield(Duration::seconds(1)).await;
+        advance_time_and_yield(SignedDuration::from_secs(1)).await;
 
         // Complex sequence of state transitions
         let transitions = vec![
@@ -307,7 +310,7 @@ mod tests {
 
         for (cmd, description) in transitions {
             cmd_tx.send(cmd.clone()).await.unwrap();
-            advance_time_and_yield(Duration::milliseconds(50)).await;
+            advance_time_and_yield(SignedDuration::from_millis(50)).await;
 
             let state = env.shared_state.read();
             tracing::debug!(
@@ -359,7 +362,7 @@ mod tests {
         let (cmd_tx, cmd_rx) = mpsc::channel(32);
 
         spawn_test_manager(&env, cmd_rx).await;
-        advance_time_and_yield(Duration::seconds(1)).await;
+        advance_time_and_yield(SignedDuration::from_secs(1)).await;
 
         // Activate all pause reasons
         let all_reasons = vec![
@@ -372,7 +375,7 @@ mod tests {
 
         for reason in &all_reasons {
             cmd_tx.send(Command::Pause(*reason)).await.unwrap();
-            advance_time_and_yield(Duration::milliseconds(20)).await;
+            advance_time_and_yield(SignedDuration::from_millis(20)).await;
         }
 
         // Verify all are active
@@ -397,7 +400,7 @@ mod tests {
 
         for (i, reason) in resume_order.iter().enumerate() {
             cmd_tx.send(Command::Resume(*reason)).await.unwrap();
-            advance_time_and_yield(Duration::milliseconds(20)).await;
+            advance_time_and_yield(SignedDuration::from_millis(20)).await;
 
             let state = env.shared_state.read();
             let remaining = resume_order.len() - i - 1;
@@ -437,14 +440,14 @@ mod tests {
         let (cmd_tx, cmd_rx) = mpsc::channel(32);
 
         spawn_test_manager(&env, cmd_rx).await;
-        advance_time_and_yield(Duration::seconds(1)).await;
+        advance_time_and_yield(SignedDuration::from_secs(1)).await;
 
         // Edge case 1: Resume without Pause
         cmd_tx
             .send(Command::Resume(PauseReason::Manual))
             .await
             .unwrap();
-        advance_time_and_yield(Duration::milliseconds(50)).await;
+        advance_time_and_yield(SignedDuration::from_millis(50)).await;
 
         {
             let state = env.shared_state.read();
@@ -461,7 +464,7 @@ mod tests {
                 .send(Command::Pause(PauseReason::UserIdle))
                 .await
                 .unwrap();
-            advance_time_and_yield(Duration::milliseconds(10)).await;
+            advance_time_and_yield(SignedDuration::from_millis(10)).await;
         }
 
         {
@@ -480,7 +483,7 @@ mod tests {
                 .send(Command::Resume(PauseReason::UserIdle))
                 .await
                 .unwrap();
-            advance_time_and_yield(Duration::milliseconds(10)).await;
+            advance_time_and_yield(SignedDuration::from_millis(10)).await;
         }
 
         {
@@ -506,7 +509,7 @@ mod tests {
             .send(Command::Resume(PauseReason::Manual))
             .await
             .unwrap();
-        advance_time_and_yield(Duration::milliseconds(100)).await;
+        advance_time_and_yield(SignedDuration::from_millis(100)).await;
 
         {
             let state = env.shared_state.read();
